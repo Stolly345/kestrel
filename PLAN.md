@@ -63,7 +63,8 @@ Index: whole system, root daemon, results filtered per caller. Local disks only 
 
 ## Known ceilings (decide later)
 - Network mounts: no fanotify events → not indexed in v1.
-- btrfs subvolumes / overlayfs: untested; Ubuntu default is ext4.
+- ~~btrfs subvolumes untested~~: watched through the filesystem's top level since 0.9.42 (see below). A subvolume
+  nested inside a mount (not mounted itself) is skipped like any other filesystem boundary. overlayfs: untested.
 - fanotify needs kernel ≥5.9 (have 7.0).
 
 ## Needs Alex (sudo)
@@ -126,3 +127,35 @@ Ideas from [Heimdall](https://github.com/Kryzern/Heimdall), a Windows launcher w
 - GTK CSS gotcha: `:not()` takes one simple selector; a compound one drops the whole rule with a parser warning.
 - Before/after screenshots: `.hallmark/compare.html` (not committed). Dev runs see the font with
   `FONTCONFIG_FILE` pointing at a conf that adds `packaging/fonts`.
+
+## Disks fanotify can't mark directly (0.9.42, `kestrel-indexd/src/fan.rs`)
+- `fanotify_mark(FAN_MARK_FILESYSTEM)` with file-handle events wants a path whose fsid is the filesystem root's.
+  A **btrfs subvolume** has its own fsid: EXDEV. **FUSE** (ntfs-3g) has fsid 0: ENODEV. Until 0.9.41 either one made
+  the daemon exit at start.
+- btrfs: `top_level` mounts `subvolid=5` over /proc inside a mount namespace that only a throwaway thread lives
+  in (`unshare(CLONE_NEWNS)`, `/` made private), opens it and lets the thread end; the mark goes on that fd. The
+  mark belongs to the superblock, so it outlives the mount. Mounted read-only or writable to match the filesystem:
+  the kernel refuses a mismatch (EBUSY), and refuses the same filesystem twice on one mount point (so not over the
+  subvolume's own mount point).
+- Every subvolume's events then carry the top level's fsid. A handle opens through any mount of the filesystem, but
+  through the wrong one its /proc/self/fd path reads from the top level (`/home/alex`, or `/@home/alex`), so
+  `try_mount` accepts a path only if it stats to the same inode as the handle's fd. Events in a subvolume nothing
+  mounts resolve nowhere and are skipped.
+- Anything else that can't be marked goes on `Fan::unwatched`; `relist_unwatched` re-lists each such mount every
+  10 min (KESTREL_UNWATCHED_SECS) and swaps it in whole, like a network share.
+- Check: `scripts/smoke-fs.sh` (privileged container, loop images, the unit's capability set).
+
+## Frosted glass (0.9.42, `glass.rs`, `style-glass.css`)
+- Protocol: ext-background-effect-v1 (wayland-protocols staging). Kestrel binds the manager and its own
+  wl_compositor on GDK's connection (gdk4-wayland `wayland_crate`), on an event queue of its own, and sets a blur
+  region on each main window's surface: the window's rectangle inside the surface (`surface_transform` = the
+  shadow's width), corners cut row by row (15 px; square when maximised, fullscreen or tiled). Re-sent on every
+  surface layout. One effect object per surface, ever: asking twice is a protocol error.
+- The look is CSS under `window.glass`: window 58 % of paper-2, header / command bar / sidebar / preview pane
+  transparent on it, the file list a further 62 % of paper, hairlines as ink at 12–20 %. Popovers and dialogs solid.
+  The class is only set where the compositor reports the blur capability.
+- **cosmic-comp quirk** (0.1, Dec 2026): it places the region from the window-geometry corner, not the surface
+  corner, so on COSMIC the offset is left out (`glass::cosmic`, by XDG_CURRENT_DESKTOP). If COSMIC fixes that, the
+  blur will sit 20 px up and left: drop the special case then. Not checked on KDE.
+- Checking it: `XDG_CONFIG_HOME=<dir with kestrel/settings.json {"glass":true}> kestrel DIR`, then
+  `cosmic-screenshot --interactive=false -s DIR`; `WAYLAND_DEBUG=1` shows `set_blur_region`.

@@ -6,6 +6,7 @@ mod calc;
 mod filemanager1;
 mod fileops;
 mod git;
+mod glass;
 mod icon;
 mod install;
 mod launcher;
@@ -41,6 +42,8 @@ const CSS: &str = include_str!("style.css");
 const CSS_DARK: &str = include_str!("style-dark.css");
 /// Kestrel lime instead of the system accent (Preferences › Accent colour).
 const CSS_ACCENT: &str = include_str!("style-accent.css");
+/// Frosted glass: only rules under `window.glass`, a class glass.rs gives a window where the desktop can blur.
+const CSS_GLASS: &str = include_str!("style-glass.css");
 
 thread_local! {
     static ACCENT: gtk::CssProvider = {
@@ -70,6 +73,9 @@ pub fn install_styles() {
     let style = adw::StyleManager::default();
     apply(style.is_dark());
     style.connect_dark_notify(move |s| apply(s.is_dark()));
+    let glass = gtk::CssProvider::new();
+    glass.load_from_string(CSS_GLASS);
+    gtk::style_context_add_provider_for_display(&display, &glass, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3);
     apply_accent();
 }
 
@@ -102,6 +108,7 @@ const ACCELS: &[(&str, &[&str])] = &[
     ("win.copy-other", &["F7"]),
     ("win.move-other", &["F8"]),
     ("win.new-folder", &["<Control><Shift>n"]),
+    ("win.select-matching", &["<Control>s"]),
     ("win.add-bookmark", &["<Control>d"]),
     ("win.palette", &["<Control><Shift>p"]),
     ("win.preferences", &["<Control>comma"]),
@@ -347,7 +354,7 @@ mod style_tests {
     /// token can't silently drop a colour (GTK only warns at run time).
     #[test]
     fn style_tokens_are_declared() {
-        let all = [super::CSS, super::CSS_DARK, super::CSS_ACCENT].concat();
+        let all = [super::CSS, super::CSS_DARK, super::CSS_ACCENT, super::CSS_GLASS].concat();
         let declared: std::collections::HashSet<&str> =
             all.match_indices("--color-").filter_map(|(i, _)| all[i..].split_once(':').map(|(n, _)| n)).filter(|n| !n.contains([' ', ')', ','])).collect();
         for (i, _) in all.match_indices("var(--color-") {

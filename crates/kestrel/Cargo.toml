@@ -18,6 +18,9 @@ vte4 = "0.10"
 pulldown-cmark = { version = "0.13.5", default-features = false }
 lofty = "0.25.5"
 gstreamer = "0.25"
+gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [package.metadata.deb]
 name = "kestrel"
@@ -62,8 +65,10 @@ enable = true
 start = true
 restart-after-upgrade = true
 
-# `cargo generate-rpm -p crates/kestrel` after `cargo build --release`. Library requirements come
-# from the binaries' sonames (auto-req), so no distro package names to keep in step.
+# `cargo generate-rpm -p crates/kestrel` (from the workspace root) after `cargo build --release`.
+# Library requirements are the sonames the binaries link to (packaging/rpm/find-requires), so no
+# distro package names to keep in step. Not auto-req "builtin": that asks ldd, which adds the
+# build machine's indirect libraries (Ubuntu's libjpeg.so.8 and co.), and Fedora has none of them.
 [package.metadata.generate-rpm]
 name = "kestrel"
 summary = "File manager with instant whole-disk search (Everything + Files for Linux)"
@@ -89,7 +94,7 @@ assets = [
     { source = "../../LICENSE-APACHE", dest = "/usr/share/licenses/kestrel/LICENSE-APACHE", mode = "644" },
     { source = "../../packaging/THIRD-PARTY-LICENSES.txt", dest = "/usr/share/licenses/kestrel/THIRD-PARTY-LICENSES.txt", mode = "644" },
 ]
-auto-req = "builtin"
+auto-req = "packaging/rpm/find-requires"
 
 [package.metadata.generate-rpm.requires]
 bubblewrap = "*"

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Library requirements for the .rpm: file names on stdin, one requirement per line on stdout
+# (cargo-generate-rpm's `auto-req` script; same output as rpm's own elfdeps --requires).
+#
+# Only what each binary itself links to (its DT_NEEDED entries and the symbol versions it uses).
+# cargo-generate-rpm's "builtin" mode asks `ldd`, which also lists every library those libraries
+# load on the build machine: on Ubuntu that put libjpeg.so.8, libcurl-gnutls.so.4, libjbig.so.0
+# and others into the package, names Fedora doesn't have, so dnf refused to install it.
+while read -r f; do
+  [ -f "$f" ] || continue
+  LC_ALL=C readelf -dV "$f" 2>/dev/null | awk '
+    / \(NEEDED\) /            { gsub(/[][]/, "", $NF); print $NF "()(64bit)" }
+    / \(GNU_HASH\) /          { print "rtld(GNU_HASH)" }
+    /Version: 1 +File: /      { lib = $5 }
+    lib != "" && / Name: .* Flags: / { print lib "(" $3 ")(64bit)" }
+  '
+done | sort -u

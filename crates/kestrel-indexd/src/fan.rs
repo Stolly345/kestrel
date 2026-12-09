@@ -1,10 +1,17 @@
 //! fanotify filesystem-wide watch, reporting (directory handle, name) per event.
 //! Needs CAP_SYS_ADMIN (filesystem marks) and CAP_DAC_READ_SEARCH (open_by_handle_at).
+//!
+//! Not every filesystem can be watched this way, and one that can't must not stop the rest:
+//! - a btrfs subvolume refuses the mark with EXDEV (the kernel wants the filesystem's own root),
+//!   so it is marked through its top level instead (`top_level`);
+//! - FUSE (ntfs-3g and friends) has no filesystem id and refuses with ENODEV; such a mount goes on
+//!   the `unwatched` list and the daemon re-lists it on a timer.
 
 use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use kestrel_index::scan::unescape;
 use std::path::{Path, PathBuf};
 
 const FAN_CLOEXEC: u32 = 0x1;
@@ -61,11 +68,33 @@ enum Resolved {
     Lost,
 }
 
+/// One watched mount point. Opened only while resolving a handle: holding an fd on a mount
+/// would make unmounting a USB drive fail with "target is busy".
+struct Watched {
+    /// The filesystem id its events carry.
+    fsid: [i32; 2],
+    path: PathBuf,
+    /// Marked through the filesystem's top level (a btrfs subvolume). Every subvolume's events
+    /// then carry the same fsid, whichever mount the change happened under, so a resolved path
+    /// only counts once it's checked to name the folder the event is about.
+    shared: bool,
+}
+
 pub struct Fan {
     fd: OwnedFd,
-    /// fsid -> mount point. Opened only while resolving a handle: holding an fd on a mount
-    /// would make unmounting a USB drive fail with "target is busy".
-    mounts: Vec<([i32; 2], PathBuf)>,
+    mounts: Vec<Watched>,
+    /// Mounts that couldn't be marked: no live events, the daemon re-lists them on a timer.
+    unwatched: Vec<PathBuf>,
+}
+
+/// What one mount made of an event's folder handle.
+enum Tried {
+    Dir(PathBuf),
+    /// The folder is already deleted.
+    Gone,
+    /// It resolved, but not to a path under this mount (another subvolume's folder).
+    NotHere,
+    Lost,
 }
 
 fn check(r: i32) -> io::Result<i32> {
@@ -83,8 +112,61 @@ fn fsid(p: &Path) -> io::Result<[i32; 2]> {
     Ok(unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(st.f_fsid) })
 }
 
+fn fsid_of(fd: &OwnedFd) -> io::Result<[i32; 2]> {
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    check(unsafe { libc::fstatfs(fd.as_raw_fd(), &mut st) })?;
+    Ok(unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(st.f_fsid) })
+}
+
+/// The root of the btrfs filesystem that the subvolume mounted at `m` belongs to.
+///
+/// The top level (subvolid=5) is rarely mounted anywhere (Fedora and openSUSE mount only
+/// subvolumes), so it is mounted here: over /proc, in a mount namespace that only a
+/// throwaway thread ever lives in. Nothing else sees that mount, and it goes away with the fd.
+fn top_level(m: &Path) -> io::Result<OwnedFd> {
+    use std::ptr::null;
+    // mountinfo: "id parent maj:min root MOUNTPOINT opts … - FSTYPE SOURCE SUPER-OPTS"
+    let text = std::fs::read_to_string("/proc/self/mountinfo")?;
+    let (dev, read_only) = text
+        .lines()
+        .rev()
+        .filter_map(|l| l.split_once(" - "))
+        .map(|(mount, fs)| (mount.split(' ').collect::<Vec<_>>(), fs.split(' ').collect::<Vec<_>>()))
+        .find(|(mount, fs)| mount.len() >= 5 && fs.len() >= 3 && fs[0] == "btrfs" && Path::new(&unescape(mount[4])) == m)
+        .map(|(_, fs)| (unescape(fs[1]), fs[2].split(',').any(|o| o == "ro")))
+        .ok_or_else(|| io::Error::other("not a btrfs mount"))?;
+    // mount it the way the filesystem already is: asking for read-only on a writable one is
+    // refused (EBUSY), and asking for writable on a read-only one would make it writable
+    let flags = if read_only { libc::MS_RDONLY } else { 0 };
+    // where to mount it: any folder that isn't itself this filesystem's mount point (the kernel
+    // refuses a filesystem twice on one spot), and /proc can't be: it was just read as procfs
+    let (dev, at) = (CString::new(dev)?, c"/proc");
+    std::thread::spawn(move || {
+        check(unsafe { libc::unshare(libc::CLONE_NEWNS) })?;
+        // nothing mounted in here may spread back to the real mount table
+        check(unsafe { libc::mount(null(), c"/".as_ptr(), null(), libc::MS_REC | libc::MS_PRIVATE, null()) })?;
+        check(unsafe { libc::mount(dev.as_ptr(), at.as_ptr(), c"btrfs".as_ptr(), flags, c"subvolid=5".as_ptr().cast()) })?;
+        let fd = check(unsafe { libc::open(at.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })?;
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    })
+    .join()
+    .unwrap_or_else(|_| Err(io::Error::other("the mount thread died")))
+}
+
+/// Why a mount can't be watched, for the log: the kernel's error alone ("No such device") reads
+/// like a missing disk.
+pub fn why(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(libc::ENODEV) => format!("{e}: this kind of filesystem, FUSE for one (ntfs-3g), reports no changes"),
+        Some(libc::EOPNOTSUPP) => format!("{e}: this kind of filesystem reports no changes"),
+        Some(libc::EPERM) | Some(libc::EACCES) => format!("{e}: kestrel-indexd needs to run as root"),
+        _ => e.to_string(),
+    }
+}
+
 impl Fan {
-    pub fn new(mounts: &[PathBuf]) -> io::Result<Fan> {
+    /// The event queue alone; `add` each mount to watch. Fails without root (or without fanotify).
+    pub fn new() -> io::Result<Fan> {
         let fd = check(unsafe {
             libc::fanotify_init(
                 FAN_CLOEXEC | FAN_UNLIMITED_QUEUE | FAN_REPORT_DFID_NAME,
@@ -92,33 +174,82 @@ impl Fan {
             )
         })?;
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let mut fan = Fan { fd, mounts: Vec::new() };
-        for m in mounts {
-            fan.add(m)?;
-        }
-        Ok(fan)
+        Ok(Fan {
+            fd,
+            mounts: Vec::new(),
+            unwatched: Vec::new(),
+        })
     }
 
-    /// Watch another filesystem (a drive that was just mounted).
-    pub fn add(&mut self, m: &Path) -> io::Result<()> {
+    /// A filesystem-wide mark on `path`, or on `dirfd` itself when there's no path.
+    fn mark(&self, dirfd: i32, path: Option<&Path>) -> io::Result<()> {
+        let path = path.map(cpath);
         check(unsafe {
             libc::fanotify_mark(
                 self.fd.as_raw_fd(),
                 FAN_MARK_ADD | FAN_MARK_FILESYSTEM,
                 WATCH,
-                libc::AT_FDCWD,
-                cpath(m).as_ptr(),
+                dirfd,
+                path.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
             )
         })?;
-        // marking again is a no-op in the kernel; keep one entry here too (a rescan re-syncs mounts)
-        self.mounts.retain(|(_, p)| p != m);
-        self.mounts.push((fsid(m)?, m.to_path_buf()));
         Ok(())
+    }
+
+    fn watch(&self, m: &Path) -> io::Result<Watched> {
+        let path = m.to_path_buf();
+        match self.mark(libc::AT_FDCWD, Some(m)) {
+            Ok(()) => Ok(Watched {
+                fsid: fsid(m)?,
+                path,
+                shared: false,
+            }),
+            // a btrfs subvolume: mark the filesystem at its top level, which covers every subvolume
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                let wrap = |what: &str, e: io::Error| io::Error::new(e.kind(), format!("a subvolume, and {what} its filesystem's top level failed: {e}"));
+                let top = top_level(m).map_err(|e| wrap("opening", e))?;
+                self.mark(top.as_raw_fd(), None).map_err(|e| wrap("watching", e))?;
+                Ok(Watched {
+                    fsid: fsid_of(&top)?,
+                    path,
+                    shared: true,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Watch a filesystem (at start, or a drive that was just mounted). On an error the mount
+    /// goes on the `unwatched` list instead; the caller logs it and still indexes the mount.
+    pub fn add(&mut self, m: &Path) -> io::Result<()> {
+        // marking again is a no-op in the kernel; keep one entry here too (a rescan re-syncs mounts)
+        self.forget(m);
+        if std::env::var_os("KESTREL_TEST_UNWATCHED").is_some_and(|t| t == m.as_os_str()) {
+            // test hook: pretend this mount can't be watched, to exercise the timed re-listing
+            self.unwatched.push(m.to_path_buf());
+            return Err(io::Error::from_raw_os_error(libc::ENODEV));
+        }
+        match self.watch(m) {
+            Ok(w) => {
+                self.mounts.push(w);
+                Ok(())
+            }
+            Err(e) => {
+                self.unwatched.push(m.to_path_buf());
+                Err(e)
+            }
+        }
     }
 
     /// The kernel drops the mark itself on unmount; just forget the path.
     pub fn forget(&mut self, m: &Path) {
-        self.mounts.retain(|(_, p)| p != m);
+        self.mounts.retain(|w| w.path != m);
+        self.unwatched.retain(|p| p != m);
+    }
+
+    /// Mounts with no live events.
+    pub fn unwatched(&self) -> &[PathBuf] {
+        &self.unwatched
     }
 
     pub fn raw_fd(&self) -> i32 {
@@ -190,46 +321,70 @@ impl Fan {
             }
             let name = &rec[hend..];
             let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-            let Some((_, mount)) = self.mounts.iter().find(|(f, _)| *f == fsid) else {
-                return Resolved::Skip; // a drive that was just unmounted
-            };
-            // a real (non-O_PATH) fd: open_by_handle_at rejects O_PATH mount fds with EBADF.
-            // Opened per event and closed right after, so a USB drive can still be unmounted.
-            let mfd = match check(unsafe { libc::open(cpath(mount).as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) }) {
-                Ok(fd) => fd,
-                Err(e) => {
-                    warn_once("open mount", &e);
-                    return Resolved::Lost;
-                }
-            };
-            let mfd = unsafe { OwnedFd::from_raw_fd(mfd) };
             // copy the handle into 4-byte-aligned storage for the syscall
             let mut handle = vec![0u32; hend.div_ceil(4)];
             unsafe { std::ptr::copy_nonoverlapping(rec[12..hend].as_ptr(), handle.as_mut_ptr().cast::<u8>(), hend - 12) };
-            let dfd = unsafe { libc::syscall(libc::SYS_open_by_handle_at, mfd.as_raw_fd(), handle.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-            if dfd < 0 {
-                // ESTALE: directory already gone; its own parent's event covers it. Anything else
-                // (e.g. ENOMEM seen during a build churning temp folders) loses the event.
-                let e = io::Error::last_os_error();
-                if e.raw_os_error() == Some(libc::ESTALE) {
-                    return Resolved::Skip;
+            // one mount per fsid, except btrfs subvolumes, which share theirs: there the first
+            // mount the folder really lies under wins. No mount at all = a drive just unmounted.
+            let mut lost = false;
+            for w in self.mounts.iter().filter(|w| w.fsid == fsid) {
+                match try_mount(w, &handle) {
+                    Tried::Dir(dir) => {
+                        return Resolved::Path(if name.is_empty() || name == b"." {
+                            dir
+                        } else {
+                            dir.join(OsStr::from_bytes(name))
+                        });
+                    }
+                    Tried::Lost => lost = true,
+                    Tried::Gone | Tried::NotHere => {}
                 }
-                warn_once("open_by_handle_at", &e);
-                return Resolved::Lost;
             }
-            let dfd = unsafe { OwnedFd::from_raw_fd(dfd as i32) };
-            let Ok(dir) = std::fs::read_link(format!("/proc/self/fd/{}", dfd.as_raw_fd())) else {
-                return Resolved::Lost;
-            };
-            if dir.as_os_str().as_bytes().ends_with(b" (deleted)") {
-                return Resolved::Skip;
-            }
-            return Resolved::Path(if name.is_empty() || name == b"." {
-                dir
-            } else {
-                dir.join(OsStr::from_bytes(name))
-            });
+            return if lost { Resolved::Lost } else { Resolved::Skip };
         }
         Resolved::Skip
     }
+}
+
+/// Turn an event's folder handle into a path through one mount of its filesystem.
+fn try_mount(w: &Watched, handle: &[u32]) -> Tried {
+    use std::os::unix::fs::MetadataExt;
+    // a real (non-O_PATH) fd: open_by_handle_at rejects O_PATH mount fds with EBADF.
+    // Opened per event and closed right after, so a USB drive can still be unmounted.
+    let mfd = match check(unsafe { libc::open(cpath(&w.path).as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) }) {
+        Ok(fd) => unsafe { OwnedFd::from_raw_fd(fd) },
+        Err(e) => {
+            warn_once("open mount", &e);
+            return Tried::Lost;
+        }
+    };
+    let dfd = unsafe { libc::syscall(libc::SYS_open_by_handle_at, mfd.as_raw_fd(), handle.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    if dfd < 0 {
+        // ESTALE: directory already gone; its own parent's event covers it. Anything else
+        // (e.g. ENOMEM seen during a build churning temp folders) loses the event.
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ESTALE) {
+            return Tried::Gone;
+        }
+        warn_once("open_by_handle_at", &e);
+        return Tried::Lost;
+    }
+    let dfd = unsafe { OwnedFd::from_raw_fd(dfd as i32) };
+    let link = format!("/proc/self/fd/{}", dfd.as_raw_fd());
+    let Ok(dir) = std::fs::read_link(&link) else {
+        return Tried::Lost;
+    };
+    if dir.as_os_str().as_bytes().ends_with(b" (deleted)") {
+        return Tried::Gone;
+    }
+    if w.shared {
+        // a folder in another subvolume opens through this mount too, but its path then reads
+        // from the filesystem's top level ("/home/alex" for the folder mounted at "/home/alex",
+        // or just as well "/@home/alex"): only a path that leads back to the same folder is real
+        match (std::fs::metadata(&dir), std::fs::metadata(&link)) {
+            (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino() => {}
+            _ => return Tried::NotHere,
+        }
+    }
+    Tried::Dir(dir)
 }

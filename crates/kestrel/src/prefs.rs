@@ -41,8 +41,14 @@ pub struct Settings {
     pub color_scheme: String,
     /// Accent colour: "system" (the one chosen in GNOME Settings) | "kestrel" (Kestrel lime)
     pub accent: String,
+    /// Frosted glass: a see-through window over a blurred desktop, where the desktop offers it
+    pub glass: bool,
     /// View for new tabs: "list" | "grid" | "columns"
     pub default_view: String,
+    /// Headings in folder listings: "none" | "type" | "date" | "size" (View menu)
+    pub group_by: String,
+    /// Folders ahead of files, whatever the sort (View menu)
+    pub folders_first: bool,
     pub show_hidden: bool,
     pub restore_session: bool,
     /// Scope for new tabs: 0 Everywhere, 1 This folder, 2 This folder only
@@ -78,7 +84,10 @@ impl Default for Settings {
         Settings {
             color_scheme: "system".into(),
             accent: "system".into(),
+            glass: false,
             default_view: "list".into(),
+            group_by: "none".into(),
+            folders_first: true,
             show_hidden: false,
             restore_session: true,
             default_scope: 0,
@@ -484,6 +493,22 @@ pub fn show(parent: &adw::ApplicationWindow, on_change: impl Fn() + 'static, on_
         crate::apply_accent();
     });
     look.add(&accent);
+    let can_glass = crate::glass::supported();
+    let glass = switch(
+        "Frosted glass",
+        if can_glass {
+            "See the desktop, blurred, through the window"
+        } else {
+            "This desktop doesn't blur behind windows (COSMIC and KDE Plasma do)"
+        },
+        s.glass && can_glass,
+    );
+    glass.set_sensitive(can_glass);
+    glass.connect_active_notify(move |r| {
+        update(|s| s.glass = r.is_active());
+        crate::glass::apply();
+    });
+    look.add(&glass);
     let clocks = ["system", "24h", "12h"];
     let clock = combo(
         "Time format",

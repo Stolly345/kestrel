@@ -126,6 +126,26 @@ impl Win {
             flipped.subtract(&s.selection());
             s.set_selection(&flipped, &all);
         });
+        // Nautilus' Ctrl+S: tick off everything whose name fits a pattern
+        self.act("select-matching", |w| {
+            let me = w.me.clone();
+            w.ops.ask_text(
+                "Select Matching",
+                "Names to select, such as *.jpg or report. Separate several with spaces.",
+                "Select",
+                "*.",
+                move |pat| {
+                    let Some(w) = me.upgrade() else { return };
+                    let Some(b) = w.current() else { return };
+                    match b.select_matching(&pat, false) {
+                        0 => w.ops.toast(&format!("Nothing here matches \u{201c}{pat}\u{201d}")),
+                        _ => b.focus_view(),
+                    }
+                },
+            );
+        });
+        self.act("select-same-type", |w| w.current().into_iter().for_each(|b| _ = b.select_same_type()));
+        self.act("new-folder-with", |w| w.ops.new_folder_with(w.sel()));
         for (name, op) in [("copy-other", Op::Copy), ("move-other", Op::Move)] {
             self.act(name, move |w| match w.other().and_then(|o| o.dir()) {
                 Some(d) => w.ops.transfer(op, w.sel(), d),
@@ -459,6 +479,32 @@ impl Win {
                 }
                 Err(e) => w.ops.toast(&format!("Couldn't change the default: {e}")),
             }
+        });
+        self.window.add_action(&a);
+
+        // how folders are arranged, for every tab and window (browser/grouping.rs)
+        let p = crate::prefs::get();
+        crate::browser::set_layout(crate::browser::GroupBy::parse(&p.group_by), p.folders_first);
+        let regroup = || BROWSERS.with_borrow(|v| v.iter().for_each(|b| b.regroup()));
+        let a = gio::SimpleAction::new_stateful("group", Some(glib::VariantTy::STRING), &crate::browser::layout().0.name().to_variant());
+        a.connect_activate(move |a, v| {
+            let Some(by) = v.and_then(|v| v.get::<String>()) else { return };
+            let g = crate::browser::GroupBy::parse(&by);
+            a.set_state(&g.name().to_variant());
+            crate::prefs::update(|s| s.group_by = g.name().into());
+            crate::browser::set_layout(g, crate::browser::layout().1);
+            regroup();
+        });
+        self.window.add_action(&a);
+        let a = gio::SimpleAction::new_stateful("folders-first", None, &crate::browser::layout().1.to_variant());
+        a.connect_activate(move |a, _| {
+            let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(true);
+            a.set_state(&on.to_variant());
+            crate::prefs::update(|s| s.folders_first = on);
+            crate::browser::set_layout(crate::browser::layout().0, on);
+            regroup();
+            // the column view sorts each column itself
+            BROWSERS.with_borrow(|v| v.iter().filter(|b| b.mode() == Mode::Columns).for_each(|b| b.reload()));
         });
         self.window.add_action(&a);
 

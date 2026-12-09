@@ -229,12 +229,16 @@ fn main() {
     log(format_args!("excludes: {excludes:?}"));
 
     // watch before the first scan so nothing changing during it is missed; events queue in the kernel meanwhile
-    let fan = watch.then(|| match fan::Fan::new(&local_mounts(&excludes)) {
-        Ok(f) => f,
-        Err(e) => {
-            log(format_args!("fanotify failed ({e}); needs root. Run with --no-watch for a static index."));
+    let fan = watch.then(|| {
+        let mut fan = fan::Fan::new().unwrap_or_else(|e| {
+            log(format_args!("can't watch for changes ({}). Run with --no-watch for a static index.", fan::why(&e)));
             std::process::exit(1);
+        });
+        // one disk that can't be watched doesn't stop the others: it's re-listed on a timer
+        for m in local_mounts(&excludes) {
+            watch_mount(&mut fan, &m);
         }
+        fan
     });
     // answer on the socket right away. Last run's snapshot makes search work immediately; without
     // one, the index has epoch 0 = "indexing" until the first scan lands.
@@ -302,6 +306,41 @@ fn main() {
     serve(ix);
 }
 
+/// How often a mount without live events is re-listed (KESTREL_UNWATCHED_SECS overrides, for tests).
+fn unwatched_every() -> std::time::Duration {
+    let secs = std::env::var("KESTREL_UNWATCHED_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
+    std::time::Duration::from_secs(secs)
+}
+
+/// Watch a mount for live changes, or say why not and what happens instead.
+fn watch_mount(fan: &mut fan::Fan, m: &std::path::Path) {
+    if let Err(e) = fan.add(m) {
+        log(format_args!(
+            "{}: can't be watched for live changes ({}); listing it again every {} min instead",
+            m.display(),
+            fan::why(&e),
+            unwatched_every().as_secs().div_ceil(60)
+        ));
+    }
+}
+
+/// List the mounts that send no events again, each swapped in whole like a network share.
+/// Queries keep using the old listing while a new one is read.
+fn relist_unwatched(fan: &fan::Fan, ix: &RwLock<Index>, excludes: &[PathBuf]) {
+    for m in fan.unwatched() {
+        let mut fresh = Index::default();
+        // a failed listing (the drive just went) keeps the old one; sync_mounts drops it if it's gone
+        if kestrel_index::scan::scan(&mut fresh, m, excludes).is_err() {
+            continue;
+        }
+        let Some(root) = fresh.root_id(m) else { continue };
+        let mut w = ix.write().unwrap();
+        if w.remove_root(m) {
+            w.graft(&fresh, root);
+        }
+    }
+}
+
 /// Index drives that appeared, drop ones that went away (USB sticks, SD cards, external disks).
 // ponytail: scans a new drive under the write lock; queries wait for it (~1 s per 100k files).
 fn sync_mounts(fan: &mut fan::Fan, ix: &RwLock<Index>, excludes: &[PathBuf]) {
@@ -315,10 +354,7 @@ fn sync_mounts(fan: &mut fan::Fan, ix: &RwLock<Index>, excludes: &[PathBuf]) {
         }
     }
     for new in now.iter().filter(|n| !have.contains(n)) {
-        if let Err(e) = fan.add(new) {
-            log(format_args!("can't watch {}: {e}", new.display()));
-            continue;
-        }
+        watch_mount(fan, new);
         let t = Instant::now();
         let mut w = ix.write().unwrap();
         match kestrel_index::scan::scan(&mut w, new, excludes) {
@@ -351,7 +387,13 @@ fn watch_loop(mut fan: fan::Fan, ix: Arc<RwLock<Index>>, excludes: Vec<PathBuf>,
     let mut last_rescan = Instant::now();
     let mut repair_pending = false;
     let gap = lost_rescan_gap();
+    let (mut last_relist, relist_every) = (Instant::now(), unwatched_every());
     loop {
+        if !fan.unwatched().is_empty() && last_relist.elapsed() >= relist_every {
+            relist_unwatched(&fan, &ix, &excludes);
+            changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            last_relist = Instant::now();
+        }
         // a pending repair rescan runs once the gap since the last rescan has passed
         if repair_pending && last_rescan.elapsed() >= gap {
             log("rescanning to pick up changes whose events were lost");
@@ -359,11 +401,14 @@ fn watch_loop(mut fan: fan::Fan, ix: Arc<RwLock<Index>>, excludes: Vec<PathBuf>,
             install(fresh, &mut fan, &ix, &excludes);
             changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             (last_rescan, repair_pending) = (Instant::now(), false);
+            last_relist = Instant::now();
         }
-        let timeout = if repair_pending {
-            gap.saturating_sub(last_rescan.elapsed()).as_millis().max(1) as i32
-        } else {
-            -1
+        // wake for whichever timer is due first; with neither running, only for events
+        let repair_in = repair_pending.then(|| gap.saturating_sub(last_rescan.elapsed()));
+        let relist_in = (!fan.unwatched().is_empty()).then(|| relist_every.saturating_sub(last_relist.elapsed()));
+        let timeout = match repair_in.into_iter().chain(relist_in).min() {
+            Some(d) => d.as_millis().clamp(1, i32::MAX as u128) as i32,
+            None => -1,
         };
         let mut fds = vec![libc::pollfd {
             fd: fan.raw_fd(),
@@ -417,8 +462,9 @@ fn watch_loop(mut fan: fan::Fan, ix: Arc<RwLock<Index>>, excludes: Vec<PathBuf>,
             // queries keep using the old index while this runs; events queue in the kernel and replay after
             let fresh = rescan(&excludes);
             install(fresh, &mut fan, &ix, &excludes);
-            // a full rescan also covers anything lost so far
+            // a full rescan also covers anything lost so far, and the mounts without events
             (last_rescan, repair_pending) = (Instant::now(), false);
+            last_relist = Instant::now();
         }
     }
 }

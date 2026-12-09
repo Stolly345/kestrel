@@ -90,3 +90,67 @@ jobs:
             target/ui-check/
             target/feature-test/
           if-no-files-found: ignore
+
+  # The .deb and .rpm as a release would ship them, built on the same Ubuntu as the tests.
+  packages:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+    env:
+      CARGO_TERM_COLOR: always
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev \
+            libgstreamer1.0-dev zlib1g-dev git curl ca-certificates xz-utils binutils dpkg-dev
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+      - name: 7-Zip (the version in packaging/7zip/VERSION, digest-checked)
+        run: |
+          read v sum < packaging/7zip/VERSION
+          name=7z$(echo "$v" | tr -d .)-linux-x64.tar.xz
+          curl -fsSL -o "/tmp/$name" "https://github.com/ip7z/7zip/releases/download/$v/$name"
+          echo "$sum  /tmp/$name" | sha256sum -c -
+          tar -xJf "/tmp/$name" -C /tmp 7zzs
+          install -m 755 /tmp/7zzs packaging/7zip/7zz
+      - name: Build the packages
+        run: |
+          . "$HOME/.cargo/env"
+          cargo build --release
+          cargo install --locked cargo-deb cargo-generate-rpm
+          cargo deb -p kestrel --no-build
+          cargo generate-rpm -p crates/kestrel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            target/debian/*.deb
+            target/generate-rpm/*.rpm
+            target/release/kestrel-indexd
+          if-no-files-found: error
+
+  # Issue #7: the .rpm must install on Fedora and openSUSE with their own package managers
+  # (it once asked for Ubuntu's library names). Issue #6: the index service on btrfs subvolumes,
+  # NTFS and ext4 loop disks (scripts/smoke-fs.sh). Both need docker, so they run on the runner itself.
+  install-and-disks:
+    needs: packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: target
+      - name: The .rpm installs on Fedora
+        run: docker run --rm -v "$PWD/target/generate-rpm:/rpm:ro" fedora:latest sh -c 'dnf install -y /rpm/*.rpm && rpm -q kestrel && test -x /usr/bin/kestrel'
+      - name: The .rpm installs on openSUSE Tumbleweed
+        run: docker run --rm -v "$PWD/target/generate-rpm:/rpm:ro" opensuse/tumbleweed sh -c 'zypper --non-interactive --no-gpg-checks install /rpm/*.rpm && rpm -q kestrel && test -x /usr/bin/kestrel'
+      - name: Live updates on btrfs subvolumes, NTFS and ext4
+        run: |
+          chmod +x target/release/kestrel-indexd
+          sudo modprobe btrfs fuse loop || true
+          scripts/smoke-fs.sh

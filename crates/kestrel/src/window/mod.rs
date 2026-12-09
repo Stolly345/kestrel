@@ -107,6 +107,18 @@ impl Pane {
                 .css_classes(["flat"])
                 .build(),
         ));
+        // drag files onto a tab: hovering switches to it (libadwaita does that), dropping on the
+        // tab itself puts them in its folder. Shift/Ctrl can't be read here, so the usual rule
+        // decides: move on the same disk, copy across.
+        bar.setup_extra_drop_target(gdk::DragAction::COPY | gdk::DragAction::MOVE, &[gdk::FileList::static_type()]);
+        bar.connect_extra_drag_drop(|_, page, value| {
+            let (Some(b), Ok(list)) = (find(&page.child()), value.get::<gdk::FileList>()) else {
+                return false;
+            };
+            let Some(dest) = b.dir() else { return false };
+            b.ops.drop_files(gdk::DragAction::empty(), list.files(), dest);
+            true
+        });
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("pane");
         root.append(&bar);
@@ -171,8 +183,14 @@ fn menus() -> (gio::Menu, gio::Menu) {
     let s = gio::Menu::new();
     s.append(Some("Cut"), Some("win.cut"));
     s.append(Some("Copy"), Some("win.copy"));
+    s.append(Some("Copy To…"), Some("win.copy-to"));
+    s.append(Some("Move To…"), Some("win.move-to"));
     s.append(Some("Copy to Other Pane"), Some("win.copy-other"));
     s.append(Some("Move to Other Pane"), Some("win.move-other"));
+    s.append(Some("New Folder with Selection…"), Some("win.new-folder-with"));
+    item.append_section(None, &s);
+    let s = gio::Menu::new();
+    s.append(Some("Select All of This Type"), Some("win.select-same-type"));
     item.append_section(None, &s);
     let s = gio::Menu::new();
     s.append(Some("Restore"), Some("win.restore"));
@@ -203,6 +221,7 @@ fn menus() -> (gio::Menu, gio::Menu) {
     let s = gio::Menu::new();
     s.append_submenu(Some("New"), &new_menu());
     s.append(Some("Paste"), Some("win.paste"));
+    s.append(Some("Select Matching…"), Some("win.select-matching"));
     s.append(Some("Empty Trash…"), Some("win.empty-trash"));
     bg.append_section(None, &s);
     let s = gio::Menu::new();
@@ -237,6 +256,7 @@ impl Win {
             .default_height(760)
             .title("Kestrel")
             .build();
+        crate::glass::attach(&window);
         let toasts = adw::ToastOverlay::new();
         let ops = Ops::new(toasts.clone());
         crate::update::check(toasts.clone());
@@ -420,6 +440,14 @@ impl Win {
         v.append(Some("Dual Pane"), Some("win.dual"));
         v.append(Some("Preview Pane"), Some("win.preview"));
         v.append(Some("Show Hidden Files"), Some("win.show-hidden"));
+        view_menu.append_section(None, &v);
+        let v = gio::Menu::new();
+        let g = gio::Menu::new();
+        for (label, by) in [("Nothing", "none"), ("Type", "type"), ("Date Modified", "date"), ("Size", "size")] {
+            g.append(Some(label), Some(&format!("win.group::{by}")));
+        }
+        v.append_submenu(Some("Group By"), &g);
+        v.append(Some("Folders First"), Some("win.folders-first"));
         view_menu.append_section(None, &v);
         ends.prepend(&scope_w);
 
@@ -779,6 +807,7 @@ impl Win {
         });
         let trash = b.as_ref().is_some_and(|b| b.is_trash());
         let in_dir = b.as_ref().is_some_and(|b| b.dir().is_some()) && !trash;
+        let columns = b.as_ref().is_some_and(|b| b.mode() == Mode::Columns && !b.is_searching());
         for (name, on) in [
             ("open", any),
             ("open-with", any),
@@ -804,6 +833,9 @@ impl Win {
             ("paste-link", in_dir),
             ("copy-to", any),
             ("move-to", any && !trash),
+            ("new-folder-with", any && in_dir),
+            ("select-same-type", any && !columns),
+            ("select-matching", b.is_some() && !columns),
             ("new-folder", in_dir),
             ("new-doc", in_dir),
             ("new-shortcut-file", in_dir),

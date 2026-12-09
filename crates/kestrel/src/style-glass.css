@@ -1,0 +1,26 @@
+/* Hallmark · theme: Vantage · Frosted glass (Preferences › Appearance; glass.rs puts .glass on the
+ * window only where the desktop blurs behind it). The chrome (header, command bar, sidebar,
+ * preview pane) becomes one sheet of tinted glass; the file list sits on it as a denser pane, so
+ * names keep their contrast over any wallpaper. Popovers, dialogs and menus stay solid. */
+window.glass {
+  --window-bg-color: color-mix(in srgb, var(--color-paper-2) 58%, transparent);
+  --headerbar-bg-color: transparent; --headerbar-backdrop-color: transparent;
+  --sidebar-bg-color: transparent; --sidebar-backdrop-color: transparent;
+  --secondary-sidebar-bg-color: transparent; --secondary-sidebar-backdrop-color: transparent;
+  --view-bg-color: color-mix(in srgb, var(--color-paper) 62%, transparent);
+  /* hairlines read as light on glass, not as a drawn grid */
+  --color-rule: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  --color-rule-2: color-mix(in srgb, var(--color-ink) 20%, transparent);
+}
+window.glass .command-bar,
+window.glass .preview-pane,
+window.glass tabbar,
+window.glass tabbar .box { background-color: transparent; }
+window.glass entry, window.glass .main-search { background-color: color-mix(in srgb, var(--color-paper) 55%, transparent); }
+/* what floats above the window is not glass */
+window.glass popover, window.glass dialog, window.glass tooltip, window.glass toast {
+  --view-bg-color: var(--color-paper);
+  --sidebar-bg-color: var(--color-paper-2);
+  --headerbar-bg-color: var(--color-paper-2);
+}
+window.glass popover entry, window.glass dialog entry { background-color: var(--color-paper-2); }

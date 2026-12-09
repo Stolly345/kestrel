@@ -28,7 +28,44 @@ pub(crate) fn row_gestures(w: &gtk::Widget, item: &gtk::ListItem, b: &Weak<Brows
         }
         Some(gdk::ContentProvider::for_value(&gdk::FileList::from_array(&b.selected_files()).to_value()))
     });
+    let bw = b.clone();
+    ds.connect_drag_begin(move |_, drag| {
+        if let Some(b) = bw.upgrade() {
+            drag_started(drag, &b.selected_infos());
+        }
+    });
+    ds.connect_drag_end(|_, _, _| DRAG_FS.set(None));
     w.add_controller(ds);
+}
+
+/// A drag of `infos` has begun: what follows the pointer is the first item's icon and name, with
+/// "+ 4 more" when several are being dragged. Also notes which disk they're on (see drag_hint).
+pub(crate) fn drag_started(drag: &gdk::Drag, infos: &[gio::FileInfo]) {
+    let Some(first) = infos.first() else { return };
+    DRAG_FS.set(first.attribute_string("id::filesystem"));
+    let chip = gtk::Box::builder().spacing(8).css_classes(["drag-chip"]).build();
+    let img = gtk::Image::builder().pixel_size(24).build();
+    set_icon(&img, first);
+    chip.append(&img);
+    chip.append(
+        &gtk::Label::builder()
+            .label(first.display_name())
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(28)
+            .build(),
+    );
+    if infos.len() > 1 {
+        chip.append(
+            &gtk::Label::builder()
+                .label(format!("+ {} more", thousands(infos.len() as u64 - 1)))
+                .css_classes(["drag-count"])
+                .build(),
+        );
+    }
+    if let Some(icon) = gtk::DragIcon::for_drag(drag).downcast_ref::<gtk::DragIcon>() {
+        icon.set_child(Some(&chip));
+    }
+    drag.set_hotspot(-12, -12);
 }
 
 /// Drop files onto a folder row/tile: into that folder. Other rows decline, so the drop falls
@@ -54,6 +91,22 @@ pub(crate) fn folder_drop_target(w: &gtk::Widget, item: &gtk::ListItem, b: &Weak
         let actions = crate::fileops::drop_intent(t);
         b.ops.drop_files(actions, files, dest);
         true
+    });
+    let iw = item.downgrade();
+    dt.connect_motion(move |t, _, _| {
+        let fs = iw.upgrade().and_then(|it| it.item()).and_downcast::<gio::FileInfo>().and_then(|i| i.attribute_string("id::filesystem"));
+        drag_hint(t, fs.as_deref())
+    });
+    // hold the drag over a folder and it opens (not a folder that's part of what's being dragged)
+    let (bw, iw) = (b.clone(), item.downgrade());
+    spring_loaded(&dt, move || {
+        let (Some(b), Some(it)) = (bw.upgrade(), iw.upgrade()) else { return };
+        if b.sel().is_selected(it.position()) {
+            return;
+        }
+        if let Some(dest) = it.item().and_downcast::<gio::FileInfo>().filter(is_dirlike).and_then(|i| nav_target(&i)) {
+            b.go(Loc::Dir(dest));
+        }
     });
     w.add_controller(dt);
 }
@@ -117,12 +170,24 @@ fn with_check(b: &Browser, w: &gtk::Widget, item: &gtk::ListItem, tile: bool) ->
             }
         }
     });
+    // Shift+click: everything from the box ticked last to this one takes this one's new state
+    let (iw, bw) = (item.downgrade(), b.me.clone());
     // the row selects on press (replacing the selection): claim the press first and toggle here
     let g = gtk::GestureClick::new();
-    g.connect_pressed(|g, _, _, _| {
+    g.connect_pressed(move |g, _, _, _| {
         g.set_state(gtk::EventSequenceState::Claimed);
-        if let Some(c) = g.widget().and_downcast::<gtk::CheckButton>() {
-            c.set_active(!c.is_active());
+        let Some(c) = g.widget().and_downcast::<gtk::CheckButton>() else { return };
+        let on = !c.is_active();
+        c.set_active(on);
+        let (Some(it), Some(b)) = (iw.upgrade(), bw.upgrade()) else { return };
+        let pos = it.position();
+        if let Some(from) = b.last_check.replace(Some(pos)).filter(|_| g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK)) {
+            let (lo, n) = (from.min(pos), from.abs_diff(pos) + 1);
+            if on {
+                b.sel().select_range(lo, n, false);
+            } else {
+                b.sel().unselect_range(lo, n);
+            }
         }
     });
     check.add_controller(g);

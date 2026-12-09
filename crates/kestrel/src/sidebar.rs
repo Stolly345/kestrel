@@ -43,6 +43,28 @@ pub fn add_bookmark(f: &gio::File) -> std::io::Result<()> {
     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(p)?, "{uri}")
 }
 
+/// Add `f` (if it isn't there yet) and place it just before `before`, or last. Lines Kestrel
+/// doesn't show (places such as Documents, which Nautilus also keeps here) stay where they were.
+pub fn place_bookmark(uri: &str, before: Option<&str>) -> std::io::Result<()> {
+    let p = bookmarks_file();
+    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    std::fs::write(p, reorder(&text, uri, before))
+}
+
+/// The bookmarks file with the line for `uri` moved (or added) before the line for `before`.
+fn reorder(text: &str, uri: &str, before: Option<&str>) -> String {
+    let is = |l: &str, u: &str| l.split_once(' ').map_or(l, |(a, _)| a) == u;
+    let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let line = match lines.iter().position(|l| is(l, uri)) {
+        Some(i) => lines.remove(i),
+        None => uri,
+    };
+    let at = before.and_then(|b| lines.iter().position(|l| is(l, b))).unwrap_or(lines.len());
+    lines.insert(at, line);
+    lines.join("\n") + "\n"
+}
+
 /// Saved searches and search history: one query per line under ~/.config/kestrel/.
 pub fn read_lines(name: &str) -> Vec<String> {
     std::fs::read_to_string(glib::user_config_dir().join("kestrel").join(name))
@@ -102,16 +124,59 @@ impl Drop for Relabel {
 pub type DropFn = Rc<dyn Fn(gdk::DragAction, Vec<gio::File>, gio::File)>;
 
 /// Let files be dropped onto a sidebar row (a folder, a drive, or the trash).
-fn droppable(r: &gtk::ListBoxRow, target: gio::File, drop: &DropFn) {
+/// Holding the drag over the row opens that place (`nav`), so the drop can go to a folder inside it.
+fn droppable(r: &gtk::ListBoxRow, target: gio::File, drop: &DropFn, nav: &Rc<dyn Fn(Loc)>) {
     let dt = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
-    let drop = drop.clone();
+    let (drop, to) = (drop.clone(), target.clone());
     dt.connect_drop(move |t, v, _, _| {
         let Ok(list) = v.get::<gdk::FileList>() else { return false };
         let actions = crate::fileops::drop_intent(t);
-        drop(actions, list.files(), target.clone());
+        drop(actions, list.files(), to.clone());
+        true
+    });
+    if !target.has_uri_scheme("trash") {
+        let nav = nav.clone();
+        crate::browser::spring_loaded(&dt, move || nav(Loc::Dir(target.clone())));
+    }
+    r.add_controller(dt);
+}
+
+/// A bookmark row can be dragged onto another bookmark to move it there. What's dragged is the
+/// bookmark's URI as text, which the file views ignore (they take files).
+fn reorderable(r: &gtk::ListBoxRow, uri: &str, changed: Rc<dyn Fn()>) {
+    let ds = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    let u = format!("{BOOKMARK}{uri}");
+    ds.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&u.to_value())));
+    let row = r.downgrade();
+    ds.connect_drag_begin(move |ds, _| {
+        if let Some(r) = row.upgrade() {
+            ds.set_icon(Some(&gtk::WidgetPaintable::new(Some(&r))), 12, 12);
+        }
+    });
+    r.add_controller(ds);
+    let dt = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
+    let me = uri.to_string();
+    dt.connect_drop(move |_, v, _, _| {
+        let Some(moved) = v.get::<String>().ok().and_then(|s| s.strip_prefix(BOOKMARK).map(String::from)) else {
+            return false;
+        };
+        if moved == me || place_bookmark(&moved, Some(&me)).is_err() {
+            return false;
+        }
+        // rebuilding the list destroys this row: do it once the drop has finished
+        let changed = changed.clone();
+        glib::idle_add_local_once(move || changed());
         true
     });
     r.add_controller(dt);
+}
+
+/// Marks dragged text as one of our bookmark rows (any other text dropped on a row is ignored).
+const BOOKMARK: &str = "kestrel-bookmark:";
+
+/// Is this GIO volume a loop device (a disk image, a snap)? Unmounted ones are noise in Devices.
+fn is_loop(v: &gio::Volume) -> bool {
+    v.identifier(gio::VOLUME_IDENTIFIER_KIND_UNIX_DEVICE).is_some_and(|d| d.starts_with("/dev/loop"))
 }
 
 pub struct Sidebar {
@@ -241,7 +306,7 @@ impl Sidebar {
             let f = gio::File::for_path(p);
             let uri = f.uri().to_string();
             r.set_widget_name(&uri);
-            droppable(&r, f, &drop);
+            droppable(&r, f, &drop, &navigate);
             place_uris.push(uri);
             places.append(&r);
         }
@@ -257,7 +322,7 @@ impl Sidebar {
                 usage_bar(&r, &b, gio::File::for_uri(uri));
             }
             if uri.starts_with("trash:") || uri.starts_with("file:") {
-                droppable(&r, gio::File::for_uri(uri), &drop);
+                droppable(&r, gio::File::for_uri(uri), &drop, &navigate);
             }
             // File System and its free-space bar sit at the top, between Tags and Home
             if uri == "file:///" { places.prepend(&r) } else { places.append(&r) }
@@ -303,7 +368,36 @@ impl Sidebar {
         col.append(&section("Tags"));
         col.append(&tags);
         col.append(&places);
-        col.append(&section("Bookmarks"));
+        // drop a folder on the heading to bookmark it (on a bookmark row, files go into that folder)
+        let heading = section("Bookmarks");
+        heading.set_tooltip_text(Some("Drop a folder here to bookmark it"));
+        let weak: Rc<std::cell::RefCell<std::rc::Weak<Sidebar>>> = Rc::default();
+        for target in [heading.clone().upcast::<gtk::Widget>(), bookmarks.clone().upcast()] {
+            let dt = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::LINK);
+            let (w, tw) = (weak.clone(), target.downgrade());
+            dt.connect_drop(move |_, v, _, y| {
+                let (Some(s), Ok(list)) = (w.borrow().upgrade(), v.get::<gdk::FileList>()) else { return false };
+                // on the list: before the row under the pointer (only reached between rows, as
+                // the rows themselves take file drops)
+                let before = tw
+                    .upgrade()
+                    .and_downcast::<gtk::ListBox>()
+                    .and_then(|lb| lb.row_at_y(y as i32))
+                    .map(|r| r.widget_name().to_string());
+                let mut added = false;
+                for f in list.files() {
+                    if f.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) == gio::FileType::Directory {
+                        added |= place_bookmark(&f.uri(), before.as_deref()).is_ok();
+                    }
+                }
+                if added {
+                    glib::idle_add_local_once(move || s.refresh_bookmarks());
+                }
+                added
+            });
+            target.add_controller(dt);
+        }
+        col.append(&heading);
         col.append(&bookmarks);
         col.append(&section("Saved Searches"));
         col.append(&searches);
@@ -326,6 +420,7 @@ impl Sidebar {
             drop,
             _monitor: monitor.clone(),
         });
+        *weak.borrow_mut() = Rc::downgrade(&s);
         s.refresh_bookmarks();
         s.refresh_searches();
         s.refresh_devices();
@@ -345,16 +440,25 @@ impl Sidebar {
         s
     }
 
-    pub fn refresh_bookmarks(&self) {
-        let _relabel = Relabel(self.bookmarks.clone().upcast());
-        while let Some(c) = self.bookmarks.first_child() {
-            self.bookmarks.remove(&c);
+    pub fn refresh_bookmarks(self: &Rc<Self>) {
+        {
+            let _relabel = Relabel(self.bookmarks.clone().upcast());
+            while let Some(c) = self.bookmarks.first_child() {
+                self.bookmarks.remove(&c);
+            }
+            let me = Rc::downgrade(self);
+            let changed: Rc<dyn Fn()> = Rc::new(move || me.upgrade().into_iter().for_each(|s| s.refresh_bookmarks()));
+            for (uri, name) in bookmarks().into_iter().filter(|(u, _)| !self.place_uris.contains(u)) {
+                let (r, _) = row("folder-symbolic", &name);
+                r.set_widget_name(&uri);
+                droppable(&r, gio::File::for_uri(&uri), &self.drop, &self.navigate);
+                reorderable(&r, &uri, changed.clone());
+                self.bookmarks.append(&r);
+            }
         }
-        for (uri, name) in bookmarks().into_iter().filter(|(u, _)| !self.place_uris.contains(u)) {
-            let (r, _) = row("folder-symbolic", &name);
-            r.set_widget_name(&uri);
-            droppable(&r, gio::File::for_uri(&uri), &self.drop);
-            self.bookmarks.append(&r);
+        // the heading stays even with no bookmarks: it's where a folder is dropped to make one
+        if let Some(h) = self.bookmarks.prev_sibling() {
+            h.set_visible(true);
         }
     }
 
@@ -424,14 +528,14 @@ impl Sidebar {
                 usage_bar(&r, &b, root.clone());
             }
             let g = gtk::GestureClick::new();
-            droppable(&r, root.clone(), &self.drop);
+            droppable(&r, root.clone(), &self.drop, &self.navigate);
             g.connect_released(move |_, _, _, _| nav(Loc::Dir(root.clone())));
             r.add_controller(g);
             self.devices.append(&r);
         }
         // plugged in but not mounted yet: click mounts, then opens
         for v in monitor.volumes() {
-            if v.get_mount().is_some() || !v.can_mount() {
+            if v.get_mount().is_some() || !v.can_mount() || is_loop(&v) {
                 continue;
             }
             let (r, b) = row("drive-harddisk-symbolic", &v.name());
@@ -496,4 +600,16 @@ fn tag_name_popover(dot: &gtk::Button, t: &'static str) {
     });
     pop.popup();
     entry.grab_focus();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bookmark_order() {
+        let t = "file:///a\nfile:///b Bee\nfile:///c\n";
+        assert_eq!(super::reorder(t, "file:///c", Some("file:///a")), "file:///c\nfile:///a\nfile:///b Bee\n");
+        assert_eq!(super::reorder(t, "file:///b", None), "file:///a\nfile:///c\nfile:///b Bee\n");
+        assert_eq!(super::reorder(t, "file:///new", Some("file:///b")), "file:///a\nfile:///new\nfile:///b Bee\nfile:///c\n");
+        assert_eq!(super::reorder("", "file:///x", Some("file:///gone")), "file:///x\n");
+    }
 }

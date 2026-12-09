@@ -1,14 +1,16 @@
 # Maintainer: Stolly345 <114888417+Stolly345@users.noreply.github.com>
 # Repackages the release .deb (the same binaries as the .deb/.rpm; built on Ubuntu 26.04).
 # New release: set pkgver, sha256sum of the uploaded .deb, then `makepkg --printsrcinfo > .SRCINFO`.
-pkgname=kestrel-bin
+# Named kestrel-file-manager-bin since 0.9.42: the AUR already has a kestrel and a kestrel-bin (a
+# file-encryption tool, a different project), and an AUR helper "updated" this package to that one.
+pkgname=kestrel-file-manager-bin
 pkgver=0.9.41
 pkgrel=1
 pkgdesc="File manager with instant whole-disk search (Everything + Files for Linux)"
 arch=('x86_64')
 url="https://github.com/Stolly345/kestrel"
 license=('MIT OR Apache-2.0')
-depends=('gtk4' 'libadwaita' 'vte4' 'gstreamer' 'glib2' 'gdk-pixbuf2' 'graphene' 'pango' 'zlib' 'glibc' 'libgcc'
+depends=('gtk4' 'libadwaita' 'vte4' 'gstreamer' 'wayland' 'glib2' 'gdk-pixbuf2' 'graphene' 'pango' 'zlib' 'glibc' 'libgcc'
          'bubblewrap' 'tar' 'gzip' 'xz' 'bzip2' 'zstd' 'gvfs' 'xdg-utils' 'polkit' 'curl')
 optdepends=('gst-plugins-good: more audio/video formats in the preview'
             'gst-plugins-bad: more audio/video formats in the preview'
@@ -20,10 +22,11 @@ optdepends=('gst-plugins-good: more audio/video formats in the preview'
             'xdg-terminal-exec: Open in Terminal uses your chosen terminal'
             'poppler: PDF page previews'
             'libreoffice-fresh: previews of Office documents')
-provides=('kestrel')
-conflicts=('kestrel')
+# both of those ship /usr/bin/kestrel too. No provides=kestrel: this isn't that program.
+# (kestrel-bin was also this package's name until 0.9.41: pacman offers to replace it.)
+conflicts=('kestrel' 'kestrel-bin')
 backup=('etc/kestrel/excludes')
-install=kestrel-bin.install
+install=kestrel-file-manager-bin.install
 # prebuilt, already stripped release binaries
 options=('!debug' '!strip')
 source=("https://github.com/Stolly345/kestrel/releases/download/v${pkgver}/kestrel_${pkgver}-1_amd64.deb")

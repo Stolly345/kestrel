@@ -76,7 +76,10 @@ it happens, and pick out the one file you want the moment you ask for it.
 
 **File manager**
 - A command bar like Windows Explorer's, as icons (hover for the name and shortcut): New, Open, Undo, Redo, Pin, Cut, Copy, Paste, Rename, Compress, Extract, Delete, View. Pin, Compress, Extract and View also show their names from the default window size up. The buttons grow or shrink with the window to stay on one row, and only a narrow window takes two. Select (☑) and Properties (ⓘ) sit at the start of the path bar
-- Select mode: a checkbox on every file, so you can tick exactly the ones you want (All / None / Invert too)
+- Select mode: a checkbox on every file, in every view, so you can tick exactly the ones you want (All / None / Invert too; Shift+click ticks a range)
+- Select Matching… (Ctrl+S: `*.jpg`, `IMG_????.*`, or a word) and Select All of This Type; the status bar counts what's selected: "3 selected: 2 files (1.2 MB), 1 folder"
+- Group By type, date or size (View menu): headings with counts in the details view; Folders First can be turned off
+- New Folder with Selection, and Copy To… / Move To… on the right-click menu
 - Tabs, dual pane (F3), details / grid / column views, session restore
 - Editable path bar (Ctrl+L), bookmarks shared with GNOME Files, Trash with restore
 - A Network page like GNOME Files': connected shares, servers you've used (shared with Files), what's on your network, and Connect to Server
@@ -85,7 +88,9 @@ it happens, and pick out the one file you want the moment you ask for it.
 - **Install apps by double-click**: a `.deb`, an `.rpm` or an AppImage opens a click-through installer (Next, Install, Open) that shows the app's own icon and name before anything is installed, and ends with a launcher in your apps and, if you like, on the Desktop. Packages install through apt, dnf or zypper with their dependencies; an AppImage needs no password: it goes to `~/Applications` with its icons, updates in place when you open a newer one, and can be uninstalled from the same screen. An `.rpm` on Ubuntu (or a `.deb` on Fedora) says what it's for instead. Right-click › Browse Archive still looks inside
 - Open File Location on a search result: its folder, with it selected
 - Tells you when a new version is out: once a day it asks GitHub for the latest release (nothing else is sent; turn it off in Preferences › System › Check for updates)
-- Copy, move, rename, undo and redo; Paste as Link (symlinks); clipboard compatible with GNOME Files; drag and drop
+- **Frosted glass** (Preferences › Appearance): the window goes see-through over a blurred desktop, on desktops that blur behind windows (COSMIC on Pop!_OS, KDE Plasma)
+- Copy, move, rename, undo and redo; Paste as Link (symlinks); clipboard compatible with GNOME Files; drag and drop onto folders, sidebar places, the Trash, a folder in the location bar, a tab, or a column in the Columns view. Hold a drag over a folder and it opens; the pointer says whether the drop will move or copy
+- Bookmarks: drag one onto another to reorder, drop a folder on the Bookmarks heading to add it
 - Name clashes ask *Skip / Keep Both / Replace*; one failed item never stops a batch
 - Batch rename: find and replace (or regex), case changes, numbering, live preview
 - Colour tags you can name (right-click a dot in the sidebar: red becomes *Taxes*, and `tag:taxes` finds them), git status column and branch, symlink badges, free-space bars on drives
@@ -155,7 +160,7 @@ Download the package for your system from the
 | Ubuntu 26.04, Debian 13 (trixie) or newer | `kestrel_<version>-1_amd64.deb` | `sudo apt install ./kestrel_*_amd64.deb` |
 | Fedora 41 or newer | `kestrel-<version>-1.x86_64.rpm` | `sudo dnf install ./kestrel-*.x86_64.rpm` |
 | openSUSE Tumbleweed | `kestrel-<version>-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./kestrel-*.x86_64.rpm` |
-| Arch, Manjaro, EndeavourOS, CachyOS | none, see below | build the `kestrel-bin` package (below) |
+| Arch, Manjaro, EndeavourOS, CachyOS | none, see below | build the `kestrel-file-manager-bin` package (below) |
 
 Run the command in the folder you downloaded to (usually `cd ~/Downloads`); the `./` matters, it
 tells apt/dnf/zypper you mean a file, not a package from the internet. They fetch everything else
@@ -172,7 +177,10 @@ manager, switch it on in **Preferences**.
   sudo systemctl enable --now kestrel-indexd
   ```
 
-  Remove with `sudo pacman -R kestrel-bin`.
+  Remove with `sudo pacman -R kestrel-file-manager-bin`. The package was called `kestrel-bin` up to
+  0.9.41, a name the AUR already uses for an unrelated encryption tool, so an AUR helper swapped
+  Kestrel for that tool at the next update. If that happened to you, build the package again:
+  pacman asks to replace `kestrel-bin`, say yes.
 - **Use apt, not `dpkg -i`.** dpkg doesn't fetch dependencies, so it stops at the first missing one
   (on Debian usually `libvte-2.91-gtk4-0`). If that already happened, `sudo apt -f install` finishes it.
 - **Not supported:** Debian 12 and Ubuntu before 26.04 (GTK, libadwaita and glibc are too old), Fedora 40
@@ -187,6 +195,9 @@ cargo deb -p kestrel --no-build              # -> target/debian/kestrel_*_amd64.
 cargo install cargo-generate-rpm             # once
 cargo generate-rpm -p crates/kestrel         # -> target/generate-rpm/kestrel-*.x86_64.rpm
 ```
+
+Run both from the repository's top folder. The `.rpm` needs `readelf` (binutils): its library
+requirements are read from the binaries by `packaging/rpm/find-requires`.
 
 <details>
 <summary><b>Dependencies</b></summary>
@@ -332,6 +343,10 @@ KESTREL_7ZZ=$PWD/packaging/7zip/7zz cargo test --workspace
 - **`scripts/smoke-live.sh`** (run as yourself; it uses sudo only for a test service) checks live
   updates, permission filtering, excluded folders, and drives mounting and unmounting. Run it
   after any change to `kestrel-indexd` or `kestrel-index`.
+- **`scripts/smoke-fs.sh`** (no sudo; needs docker or podman) runs the index service as root in a
+  throwaway container on loop-device disks and checks live updates on btrfs subvolumes (Fedora's
+  and openSUSE's layout), timed re-listing of an NTFS disk mounted through ntfs-3g, and ext4 beside
+  them. Run it after any change to `kestrel-indexd/src/fan.rs`.
 - **7-Zip updates:** check [ip7z/7zip releases](https://github.com/ip7z/7zip/releases) monthly
   and run `scripts/update-7zip.sh VERSION` (it verifies the download's SHA-256).
 - **Licence notices:** after changing dependencies, run `python3 scripts/third-party-licenses.py`
@@ -345,12 +360,15 @@ KESTREL_7ZZ=$PWD/packaging/7zip/7zz cargo test --workspace
 | `crates/ks` | command-line search |
 | `packaging/` | desktop file, icon, systemd unit, bundled 7-Zip, Debian scripts |
 | `docs/extract-formats.md` | every extractable format |
-| `PRD.md` · `PLAN.md` | requirements and release log · engineering notes |
+| `PRD.md` · `CHANGELOG.md` · `PLAN.md` | requirements and what 1.0 means · what changed in each version · engineering notes |
 
 ## Limitations
 
 - Ubuntu 26.04, amd64, `.deb` only for now. The index service needs root (fanotify watches whole
   file systems), so it can't ship as a Flatpak or Snap.
+- Disks mounted through FUSE (NTFS with ntfs-3g, for one) send no change events either: they're
+  indexed, and listed again every 10 minutes. ext4, btrfs (subvolumes too), xfs, f2fs and the
+  kernel's own NTFS, exFAT and FAT drivers are live.
 - Network shares are indexed only when opted in from `/etc/fstab`, and only every 3 hours: they
   send no change events. Shares opened in Files (gvfs) can be browsed but aren't indexed.
 - English only; no translations yet.

@@ -144,6 +144,31 @@ entry:focus-within { outline-color: var(--color-focus); }
 .statusbar.error { color: var(--color-error); opacity: 1; }
 .location-bar { padding: 1px 6px; border-bottom: var(--rule-hair) solid var(--color-rule); min-height: 28px; }
 .location-bar .crumb { padding: 0 6px; min-height: 24px; }
+/* where a dragged file would land: a folder up the trail, a folder row or tile, a sidebar place */
+.location-bar .crumb:drop(active), .drag-item:drop(active), .navigation-sidebar row:drop(active) {
+  box-shadow: inset 0 0 0 2px var(--color-accent-text);
+  background-color: color-mix(in srgb, var(--color-accent) 18%, transparent);
+}
+/* a column in the column view takes drops into its folder; the Bookmarks heading makes a bookmark */
+.miller-col:drop(active), .miller-col row > box:drop(active) { box-shadow: inset 0 0 0 2px var(--color-accent-text); }
+/* what follows the pointer while files are dragged: first item's icon and name, "+ 4 more" */
+.drag-chip {
+  padding: 6px 12px 6px 8px;
+  border-radius: var(--radius-card);
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  border: var(--rule-hair) solid var(--color-rule);
+}
+.drag-chip .drag-count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 700;
+  background-color: var(--color-accent);
+  color: var(--color-accent-ink, var(--color-ink));
+}
+/* Group By: the heading over each group in the details view */
+.group-heading { padding: 10px 12px 4px 12px; color: var(--color-muted); }
 /* apps that fit a whole-disk search, above the results */
 .app-strip { padding: 3px 8px; border-bottom: var(--rule-hair) solid var(--color-rule); }
 .app-strip-label { font-size: 0.85em; color: var(--color-muted); margin: 0 6px 0 4px; }

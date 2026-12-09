@@ -64,7 +64,11 @@ PY
 
 export HOME=$H XDG_RUNTIME_DIR=$R GDK_BACKEND=x11 GDK_DEBUG=no-portals KESTREL_7ZZ=$root/packaging/7zip/7zz
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
+# no desktop name: with yours (COSMIC, KDE…) the session bus here would start that desktop's portal,
+# which has no compositor to talk to under Xvfb and crashes into every log
+unset XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION WAYLAND_DISPLAY
 pass=0 fails=()
+NOT_OURS='xdg-desktop-portal|^dbus-daemon|org\.a11y\.atspi\.Registry'
 
 # the index service, over the demo folder only; static (no fanotify), so search scenarios come
 # before anything that changes files
@@ -89,7 +93,9 @@ shot() {
     [ -s "$out/$name.png" ] || why="${why:+$why, }no screenshot"
     # OK_ERR=PATTERN: a scenario that's meant to show an error
     local bad
-    bad=$(grep -E "panicked|CRITICAL|folder error|action [a-z-]+: " "$log" | grep -vE "${OK_ERR:-^\$}" | head -1)
+    # only what Kestrel itself said: other programs on this throwaway session bus (portals, the
+    # accessibility bus failing to start outside a real login) write to the same log
+    bad=$(grep -E "panicked|CRITICAL|folder error|action [a-z-]+: " "$log" | grep -vE "$NOT_OURS" | grep -vE "${OK_ERR:-^\$}" | head -1)
     [ -n "$bad" ] && why="${why:+$why, }$bad"
     if [ -z "$why" ]; then
         echo "ok   $name"
@@ -121,6 +127,12 @@ shot grid "$D" --mode grid
 shot columns "$D" --mode columns --select Projects
 shot dual "$D" --dual
 shot hidden-files "$D" --hidden
+# View ▸ Group By is remembered, so the last of these puts it back for the screens that follow
+shot group-by-date "$D" --action group::date
+shot group-by-type "$D" --action group::type
+shot select-same-type "$D" --action group::none --select IMG_0001.txt --action select-same-type
+shot select-matching "$D" --action select-matching
+shot columns-select-mode "$D" --mode columns --action select-mode
 shot preview-pdf "$D" --select report.pdf --action preview
 shot preview-markdown "$D" --select notes.md --action preview
 shot preview-image "$D" --select sunrise.png --action preview

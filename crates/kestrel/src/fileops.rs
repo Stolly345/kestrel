@@ -907,6 +907,28 @@ impl Ops {
         d.set_focus(Some(&entry));
     }
 
+    /// Ask for a line of text (`ask_name` is for file names: it refuses a `/` and selects the stem).
+    pub fn ask_text(&self, title: &str, body: &str, ok: &str, initial: &str, done: impl Fn(String) + 'static) {
+        let d = adw::AlertDialog::new(Some(title), Some(body));
+        let entry = gtk::Entry::builder().text(initial).activates_default(true).build();
+        d.set_extra_child(Some(&entry));
+        d.add_responses(&[("cancel", "Cancel"), ("ok", ok)]);
+        d.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("ok"));
+        d.set_close_response("cancel");
+        let e = entry.clone();
+        d.connect_response(None, move |_, r| {
+            let text = e.text().trim().to_string();
+            if r == "ok" && !text.is_empty() {
+                done(text);
+            }
+        });
+        d.present(self.window().as_ref());
+        d.set_focus(Some(&entry));
+        // the caret after the starting text, ready to type the rest
+        glib::idle_add_local_once(move || entry.set_position(-1));
+    }
+
     pub fn rename(self: &Rc<Self>, file: gio::File) {
         let old = file.basename().unwrap_or_default().to_string_lossy().into_owned();
         let me = self.clone();
@@ -944,6 +966,26 @@ impl Ops {
                 move || f.make_directory(gio::Cancellable::NONE).map(|_| f).map_err(|e| crate::browser::human_gio(&e)),
                 |me, r| match r {
                     Ok(f) => me.record(Undo::Created(f)),
+                    Err(e) => me.toast(&e),
+                },
+            );
+        });
+    }
+
+    /// Finder's "New Folder with Selection": make a folder beside the selected items and move them
+    /// into it. Two undo steps: the first puts the items back, the second removes the folder.
+    pub fn new_folder_with(self: &Rc<Self>, files: Vec<gio::File>) {
+        let Some(dir) = files.first().and_then(|f| f.parent()) else { return };
+        let me = self.clone();
+        self.ask_name("New Folder with Selection", "Create", "New Folder", move |name| {
+            let (f, files) = (dir.child(&name), files.clone());
+            me.bg(
+                move || f.make_directory(gio::Cancellable::NONE).map(|_| f).map_err(|e| crate::browser::human_gio(&e)),
+                move |me, r| match r {
+                    Ok(f) => {
+                        me.record(Undo::Created(f.clone()));
+                        me.run_transfer(Op::Move, files, f, Conflict::KeepBoth);
+                    }
                     Err(e) => me.toast(&e),
                 },
             );

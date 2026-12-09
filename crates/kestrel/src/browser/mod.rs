@@ -5,12 +5,14 @@
 
 mod cells;
 mod format;
+mod grouping;
 mod miller;
 mod searching;
 
 pub use cells::set_icon;
 use cells::*;
 pub use format::*;
+pub use grouping::{GroupBy, layout, set_layout};
 
 use crate::fileops::Ops;
 use crate::search::{SearchError, SearchModel};
@@ -87,6 +89,71 @@ fn space_previews(view: &gtk::Widget) {
         glib::Propagation::Stop
     });
     view.add_controller(keys);
+}
+
+thread_local! {
+    /// The filesystem the files being dragged out of Kestrel are on (None: not our drag, or unknown).
+    pub(crate) static DRAG_FS: RefCell<Option<glib::GString>> = const { RefCell::new(None) };
+}
+
+/// What a drop here would do, for the pointer's badge: Shift moves, Ctrl copies; otherwise a move
+/// within one disk and a copy across disks (as fileops::drop_op decides when the drop lands).
+/// `dest_fs` is the target folder's filesystem id, when it's known without asking the disk.
+pub(crate) fn drag_hint(t: &gtk::DropTarget, dest_fs: Option<&str>) -> gdk::DragAction {
+    let mods = t.current_event_state();
+    if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+        return gdk::DragAction::MOVE;
+    }
+    if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+        return gdk::DragAction::COPY;
+    }
+    let same = DRAG_FS.with_borrow(|src| src.as_deref().zip(dest_fs).map(|(a, b)| a == b));
+    match same {
+        Some(true) => gdk::DragAction::MOVE,
+        _ => gdk::DragAction::COPY,
+    }
+}
+
+/// Spring-loaded: hold a drag over a folder (a row, a breadcrumb, a sidebar place) for a moment
+/// and `open` runs, so files can be dropped somewhere that wasn't on screen when the drag began.
+pub(crate) fn spring_loaded(t: &gtk::DropTarget, open: impl Fn() + 'static) {
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let open = Rc::new(open);
+    let tm = timer.clone();
+    t.connect_enter(move |t, _, _| {
+        if let Some(old) = tm.take() {
+            old.remove();
+        }
+        let (tm2, open) = (tm.clone(), open.clone());
+        *tm.borrow_mut() = Some(glib::timeout_add_local_once(std::time::Duration::from_millis(900), move || {
+            tm2.take();
+            open();
+        }));
+        t.actions()
+    });
+    let tm = timer.clone();
+    t.connect_leave(move |_| {
+        if let Some(old) = tm.take() {
+            old.remove();
+        }
+    });
+    // connect_drop handlers run after leave, so nothing more to cancel there
+    let _ = timer;
+}
+
+/// "3 selected: 2 files (1.2 MB), 1 folder". `counted` of the `sel` selected were looked at.
+pub(crate) fn selection_summary(sel: u64, counted: u64, folders: u64, bytes: &str) -> String {
+    let files = counted - folders;
+    let n = |n: u64, one: &str| format!("{} {one}{}", thousands(n), if n == 1 { "" } else { "s" });
+    let mut parts = Vec::new();
+    if files > 0 {
+        parts.push(format!("{} ({bytes})", n(files, "file")));
+    }
+    if folders > 0 {
+        parts.push(n(folders, "folder"));
+    }
+    let more = if sel > counted { " and more" } else { "" };
+    format!("{} selected: {}{more}", thousands(sel), parts.join(", "))
 }
 
 pub fn dir_title(f: &gio::File) -> String {
@@ -205,6 +272,16 @@ pub struct Browser {
     loc_entry: gtk::Entry,
     dirlist: gtk::DirectoryList,
     filter: gtk::CustomFilter,
+    /// The folder's entries in display order; its section sorter makes the groups (grouping.rs).
+    sorted: gtk::SortListModel,
+    dirs_first: gtk::CustomSorter,
+    /// The shown folder's filesystem id, asked once per folder: a drag hovering over the view
+    /// shows "move" or "copy" without touching the disk.
+    dir_fs: RefCell<Option<glib::GString>>,
+    /// Columns view, select mode: the ticked entries (they replace its one-row selection).
+    miller_marks: RefCell<Vec<gio::FileInfo>>,
+    /// Select mode: the row ticked last, so Shift+click ticks everything from there to here.
+    pub(crate) last_check: Cell<Option<u32>>,
     search: SearchModel,
     dir_sel: gtk::MultiSelection,
     search_sel: gtk::MultiSelection,
@@ -252,7 +329,7 @@ pub struct Browser {
     /// Window hooks: header refresh, selection changes (preview pane), daemon reachable or not.
     pub on_change: Hook<dyn Fn()>,
     pub on_select: Hook<dyn Fn()>,
-    ops: Rc<Ops>,
+    pub(crate) ops: Rc<Ops>,
     me: Weak<Browser>,
 }
 
@@ -264,6 +341,7 @@ impl Browser {
         };
         let b = Rc::new_cyclic(|me: &Weak<Browser>| Browser::build(ops, item_model, bg_model, dir, me.clone()));
         b.apply_columns();
+        b.regroup();
         b.wire();
         b.load_dir();
         if let Some(q) = query {
@@ -419,9 +497,12 @@ impl Browser {
         }
         let opt_cols = vec![("size", size_col.clone()), ("modified", date_col.clone()), ("type", type_col.clone())];
         list.sort_by_column(Some(&name_col), gtk::SortType::Ascending);
-        let dirs_first = gtk::CustomSorter::new(|a, b| cmp(!is_dirlike(info_of(a)), !is_dirlike(info_of(b))));
+        let dirs_first = gtk::CustomSorter::new(|a, b| match layout().1 {
+            true => cmp(!is_dirlike(info_of(a)), !is_dirlike(info_of(b))),
+            false => gtk::Ordering::Equal,
+        });
         let multi = gtk::MultiSorter::new();
-        multi.append(dirs_first);
+        multi.append(dirs_first.clone());
         if let Some(s) = list.sorter() {
             multi.append(s);
         }
@@ -607,6 +688,11 @@ impl Browser {
             loc_entry,
             dirlist,
             filter,
+            sorted,
+            dirs_first,
+            dir_fs: RefCell::default(),
+            miller_marks: RefCell::default(),
+            last_check: Cell::new(None),
             search,
             dir_sel,
             search_sel,
@@ -765,6 +851,11 @@ impl Browser {
             let actions = crate::fileops::drop_intent(t);
             b.ops.drop_files(actions, files, dest);
             true
+        });
+        let w = me.clone();
+        dt.connect_motion(move |t, _, _| {
+            let fs = w.upgrade().and_then(|b| if b.is_searching() { None } else { b.dir_fs.borrow().clone() });
+            drag_hint(t, fs.as_deref())
         });
         self.stack.add_controller(dt);
 
@@ -1005,6 +1096,10 @@ impl Browser {
 
     pub fn selected_infos(&self) -> Vec<gio::FileInfo> {
         if self.mode.get() == Mode::Columns && !self.is_searching() {
+            let marks = self.miller_marks.borrow();
+            if !marks.is_empty() {
+                return marks.clone();
+            }
             return self.miller_sel.borrow().iter().cloned().collect();
         }
         let sel = self.sel();
@@ -1158,8 +1253,48 @@ impl Browser {
         self.filter.changed(gtk::FilterChange::Different);
     }
 
+    /// Select every entry whose name fits `patterns` (see grouping::name_matches), adding to the
+    /// selection when `add`. Returns how many fit.
+    pub fn select_matching(&self, patterns: &str, add: bool) -> u32 {
+        let sel = self.sel();
+        let hits = gtk::Bitset::new_empty();
+        for i in 0..sel.n_items() {
+            if sel.item(i).and_downcast::<gio::FileInfo>().is_some_and(|info| grouping::name_matches(patterns, &info.display_name())) {
+                hits.add(i);
+            }
+        }
+        let n = hits.size() as u32;
+        if n > 0 {
+            let mask = if add { hits.copy() } else { gtk::Bitset::new_range(0, sel.n_items()) };
+            sel.set_selection(&hits, &mask);
+            self.list.scroll_to(hits.minimum(), None, gtk::ListScrollFlags::NONE, None);
+        }
+        n
+    }
+
+    /// Select everything of the same kind as what's selected: every folder, every PDF…
+    pub fn select_same_type(&self) -> u32 {
+        let kind = |i: &gio::FileInfo| if is_dirlike(i) { None } else { Some(content_type(i).map(|c| c.to_string()).unwrap_or_default()) };
+        let kinds: Vec<Option<String>> = self.selected_infos().iter().map(kind).collect();
+        let sel = self.sel();
+        let hits = gtk::Bitset::new_empty();
+        for i in 0..sel.n_items() {
+            if sel.item(i).and_downcast::<gio::FileInfo>().is_some_and(|info| kinds.contains(&kind(&info))) {
+                hits.add(i);
+            }
+        }
+        sel.set_selection(&hits, &gtk::Bitset::new_range(0, sel.n_items()));
+        hits.size() as u32
+    }
+
     pub fn set_select_mode(&self, on: bool) {
         self.select_mode.set(on);
+        self.last_check.set(None);
+        if !on && !self.miller_marks.borrow().is_empty() {
+            self.miller_marks.borrow_mut().clear();
+            self.update_status();
+            self.notify_select();
+        }
         // rows are recycled, not freed, so this stays as long as the views' visible rows
         self.checks.borrow_mut().retain(|c| match c.upgrade() {
             Some(c) => {
@@ -1245,6 +1380,19 @@ impl Browser {
 
     fn set_dir(&self, f: &gio::File) {
         self.refresh_git(f);
+        *self.dir_fs.borrow_mut() = None;
+        self.last_check.set(None);
+        let (me, want) = (self.me.clone(), f.clone());
+        glib::spawn_future_local(async move {
+            let fs = want
+                .query_info_future("id::filesystem", gio::FileQueryInfoFlags::NONE, glib::Priority::LOW)
+                .await
+                .ok()
+                .and_then(|i| i.attribute_string("id::filesystem"));
+            if let Some(b) = me.upgrade().filter(|b| b.dirlist.file().is_some_and(|d| d.equal(&want))) {
+                *b.dir_fs.borrow_mut() = fs;
+            }
+        });
         self.dirlist.set_file(Some(f));
         if self.mode.get() == Mode::Columns {
             self.miller_reset(f);
@@ -1349,6 +1497,26 @@ impl Browser {
                 _ => b.set_label(&dir_title(d)),
             }
             let path = d.path().map_or_else(|| d.uri().to_string(), |p| p.display().to_string());
+            if i + 1 < chain.len() {
+                // drop files on a folder up the trail to send them there (the folder you're in
+                // takes drops anywhere in the view)
+                let dt = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+                let (me, to) = (self.me.clone(), d.clone());
+                dt.connect_drop(move |t, v, _, _| {
+                    let (Some(b), Ok(list)) = (me.upgrade(), v.get::<gdk::FileList>()) else {
+                        return false;
+                    };
+                    b.ops.drop_files(crate::fileops::drop_intent(t), list.files(), to.clone());
+                    true
+                });
+                let (me, d) = (self.me.clone(), d.clone());
+                spring_loaded(&dt, move || {
+                    if let Some(b) = me.upgrade() {
+                        b.go(Loc::Dir(d.clone()));
+                    }
+                });
+                b.add_controller(dt);
+            }
             let (me, d) = (self.me.clone(), d.clone());
             if i + 1 == chain.len() {
                 // the folder you're in: first click refreshes, the next one edits the path
@@ -1533,12 +1701,15 @@ impl Browser {
             }
             s
         };
-        let sel = self.sel().selection().size();
+        let columns = self.mode.get() == Mode::Columns && !self.is_searching();
+        let sel = if columns { self.miller_marks.borrow().len() as u64 } else { self.sel().selection().size() };
         if sel > 0 {
             // ponytail: sums only the first 10k selected; Ctrl+A on a million search hits stays instant
             let infos = self.selected_infos();
-            let bytes: u64 = infos.iter().take(10_000).filter(|i| !is_dirlike(i)).map(|i| i.size() as u64).sum();
-            s += &format!(", {} selected ({})", thousands(sel), glib::format_size(bytes));
+            let counted = infos.len().min(10_000);
+            let folders = infos.iter().take(counted).filter(|i| is_dirlike(i)).count();
+            let bytes: u64 = infos.iter().take(counted).filter(|i| !is_dirlike(i)).map(|i| i.size() as u64).sum();
+            s += &format!(", {}", selection_summary(sel, counted as u64, folders as u64, &glib::format_size(bytes)));
             if let [one] = infos.as_slice() {
                 s += &link_note(one);
             }
@@ -1638,6 +1809,9 @@ mod tests {
         assert_eq!(super::thousands(0), "0");
         assert_eq!(super::thousands(1234), "1,234");
         assert_eq!(super::thousands(1234567), "1,234,567");
+        assert_eq!(super::selection_summary(3, 3, 1, "1.2 MB"), "3 selected: 2 files (1.2 MB), 1 folder");
+        assert_eq!(super::selection_summary(1, 1, 1, "0 bytes"), "1 selected: 1 folder");
+        assert_eq!(super::selection_summary(20000, 10000, 0, "4 GB"), "20,000 selected: 10,000 files (4 GB) and more");
         assert!(super::as_location("no-such-thing").is_none());
         assert!(super::as_location("/").is_some());
         assert!(super::as_location("/definitely/not/here/x").is_none());
