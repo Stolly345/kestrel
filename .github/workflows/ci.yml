@@ -115,8 +115,9 @@ jobs:
           name=7z$(echo "$v" | tr -d .)-linux-x64.tar.xz
           curl -fsSL -o "/tmp/$name" "https://github.com/ip7z/7zip/releases/download/$v/$name"
           echo "$sum  /tmp/$name" | sha256sum -c -
-          tar -xJf "/tmp/$name" -C /tmp 7zzs
+          tar -xJf "/tmp/$name" -C /tmp 7zzs License.txt
           install -m 755 /tmp/7zzs packaging/7zip/7zz
+          install -m 644 /tmp/License.txt packaging/7zip/License.txt
       - name: Build the packages
         run: |
           . "$HOME/.cargo/env"
