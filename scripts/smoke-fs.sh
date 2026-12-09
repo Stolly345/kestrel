@@ -9,7 +9,7 @@
 set -u
 if [ "${1:-}" != --inside ]; then
   cd "$(dirname "$0")/.."
-  [ -x target/release/kestrel-indexd ] || { echo "cargo build --release first"; exit 1; }
+  [ -x target/release/kestrel-indexd ] && [ -x target/release/ks ] || { echo "cargo build --release first"; exit 1; }
   run=$(command -v docker || command -v podman) || { echo "needs docker or podman"; exit 1; }
   # /dev from the host: loop devices made inside wouldn't show up in a container's own /dev
   exec "$run" run --rm --privileged -v /dev:/dev -v "$PWD:/src:ro" ubuntu:26.04 /src/scripts/smoke-fs.sh --inside

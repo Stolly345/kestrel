@@ -132,6 +132,7 @@ jobs:
             target/debian/*.deb
             target/generate-rpm/*.rpm
             target/release/kestrel-indexd
+            target/release/ks
           if-no-files-found: error
 
   # Issue #7: the .rpm must install on Fedora and openSUSE with their own package managers
@@ -152,6 +153,6 @@ jobs:
         run: docker run --rm -v "$PWD/target/generate-rpm:/rpm:ro" opensuse/tumbleweed sh -c 'zypper --non-interactive --no-gpg-checks install /rpm/*.rpm && rpm -q kestrel && test -x /usr/bin/kestrel'
       - name: Live updates on btrfs subvolumes, NTFS and ext4
         run: |
-          chmod +x target/release/kestrel-indexd
+          chmod +x target/release/kestrel-indexd target/release/ks
           sudo modprobe btrfs fuse loop || true
           scripts/smoke-fs.sh
