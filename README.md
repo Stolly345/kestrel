@@ -193,7 +193,7 @@ Build the packages yourself:
 cargo build --release
 cargo deb -p kestrel --no-build              # -> target/debian/kestrel_*_amd64.deb
 cargo install cargo-generate-rpm             # once
-cargo generate-rpm -p crates/kestrel         # -> target/generate-rpm/kestrel-*.x86_64.rpm
+scripts/build-rpm.sh                         # -> target/generate-rpm/kestrel-*.x86_64.rpm
 ```
 
 Run both from the repository's top folder. The `.rpm` needs `readelf` (binutils): its library

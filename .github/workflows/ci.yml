@@ -124,7 +124,7 @@ jobs:
           cargo build --release
           cargo install --locked cargo-deb cargo-generate-rpm
           cargo deb -p kestrel --no-build
-          cargo generate-rpm -p crates/kestrel
+          scripts/build-rpm.sh
       - uses: actions/upload-artifact@v4
         with:
           name: packages

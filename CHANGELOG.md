@@ -516,6 +516,8 @@ What carries forward unchanged: the index engine, the query language, the daemon
   required every library GTK loads indirectly on Ubuntu (libjpeg.so.8, libcurl-gnutls.so.4, libjbig.so.0 …),
   names Fedora doesn't have. Requirements now come from `packaging/rpm/find-requires`: only the sonames and
   symbol versions the three binaries link to themselves. Installed with dnf in Fedora 41 and 45 containers.
+  Build it with `scripts/build-rpm.sh`: cargo-generate-rpm only takes the script on its command line (CI's first
+  run of the new package job showed an `auto-req` path in Cargo.toml is ignored, and rebuilt the broken package).
   **Arch package renamed kestrel-file-manager-bin (#9).** The AUR's `kestrel` and `kestrel-bin` are an unrelated
   encryption tool with a higher version, so an AUR helper replaced Kestrel with it at the next update. The
   package no longer `provides` kestrel and conflicts with both (they all ship /usr/bin/kestrel). Built in an Arch

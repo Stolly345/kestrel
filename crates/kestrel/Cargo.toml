@@ -65,7 +65,7 @@ enable = true
 start = true
 restart-after-upgrade = true
 
-# `cargo generate-rpm -p crates/kestrel` (from the workspace root) after `cargo build --release`.
+# `scripts/build-rpm.sh` after `cargo build --release` (not a bare `cargo generate-rpm`: see the script).
 # Library requirements are the sonames the binaries link to (packaging/rpm/find-requires), so no
 # distro package names to keep in step. Not auto-req "builtin": that asks ldd, which adds the
 # build machine's indirect libraries (Ubuntu's libjpeg.so.8 and co.), and Fedora has none of them.
@@ -94,7 +94,7 @@ assets = [
     { source = "../../LICENSE-APACHE", dest = "/usr/share/licenses/kestrel/LICENSE-APACHE", mode = "644" },
     { source = "../../packaging/THIRD-PARTY-LICENSES.txt", dest = "/usr/share/licenses/kestrel/THIRD-PARTY-LICENSES.txt", mode = "644" },
 ]
-auto-req = "packaging/rpm/find-requires"
+# auto-req: given on the command line by scripts/build-rpm.sh (a path here is ignored)
 
 [package.metadata.generate-rpm.requires]
 bubblewrap = "*"

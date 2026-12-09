@@ -1325,7 +1325,7 @@ def _():
         raise Skip("for apt systems")
     rpms = sorted(glob.glob(os.path.join(ROOT, "target/generate-rpm/*.rpm")))
     if not rpms:
-        raise Skip("no .rpm built (cargo generate-rpm -p crates/kestrel)")
+        raise Skip("no .rpm built (scripts/build-rpm.sh)")
     shutil.copy(rpms[-1], os.path.join(D, "app.x86_64.rpm"))
     start(D)
     click(row("app.x86_64.rpm"), double=True)
