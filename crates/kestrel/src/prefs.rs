@@ -41,8 +41,11 @@ pub struct Settings {
     pub color_scheme: String,
     /// Accent colour: "system" (the one chosen in GNOME Settings) | "kestrel" (Kestrel lime)
     pub accent: String,
-    /// Frosted glass: a see-through window over a blurred desktop, where the desktop offers it
+    /// 0.9.42's Frosted glass switch. Still read (on = glass, whatever the desktop says) so nobody
+    /// loses it; cleared the first time `glass_mode` is chosen in Preferences.
     pub glass: bool,
+    /// Frosted glass: "system" (as the desktop's own apps: COSMIC's Frosted Glass setting) | "on" | "off"
+    pub glass_mode: String,
     /// View for new tabs: "list" | "grid" | "columns"
     pub default_view: String,
     /// Headings in folder listings: "none" | "type" | "date" | "size" (View menu)
@@ -85,6 +88,7 @@ impl Default for Settings {
             color_scheme: "system".into(),
             accent: "system".into(),
             glass: false,
+            glass_mode: "system".into(),
             default_view: "list".into(),
             group_by: "none".into(),
             folders_first: true,
@@ -494,18 +498,27 @@ pub fn show(parent: &adw::ApplicationWindow, on_change: impl Fn() + 'static, on_
     });
     look.add(&accent);
     let can_glass = crate::glass::supported();
-    let glass = switch(
+    let modes = ["system", "on", "off"];
+    // 0.9.42's switch, left on, shows as On
+    let mode = if s.glass && s.glass_mode == "system" { "on" } else { s.glass_mode.as_str() };
+    let glass = combo(
         "Frosted glass",
-        if can_glass {
-            "See the desktop, blurred, through the window"
-        } else {
+        if !can_glass {
             "This desktop doesn't blur behind windows (COSMIC and KDE Plasma do)"
+        } else if crate::glass::has_system_setting() {
+            "See the desktop, blurred, through the window. Follow System uses Settings › Appearance › Frosted Glass"
+        } else {
+            "See the desktop, blurred, through the window. This desktop has no setting of its own to follow"
         },
-        s.glass && can_glass,
+        &["Follow System", "On", "Off"],
+        modes.iter().position(|x| *x == mode).unwrap_or(0) as u32,
     );
     glass.set_sensitive(can_glass);
-    glass.connect_active_notify(move |r| {
-        update(|s| s.glass = r.is_active());
+    glass.connect_selected_notify(move |r| {
+        update(|s| {
+            s.glass_mode = modes[r.selected().min(2) as usize].into();
+            s.glass = false;
+        });
         crate::glass::apply();
     });
     look.add(&glass);

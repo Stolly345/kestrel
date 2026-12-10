@@ -636,8 +636,11 @@ fn handle(conn: UnixStream, ix: &RwLock<Index>, cred: &Cred) -> std::io::Result<
                 }
             },
         };
-        serde_json::to_writer(&mut out, &resp)?;
-        out.write_all(b"\n")?;
+        // one write for the whole reply: serde_json writes token by token, and straight onto the
+        // socket that was a system call per token (a 690,000-hit reply took 10 s, now under 1 s)
+        let mut reply = serde_json::to_vec(&resp)?;
+        reply.push(b'\n');
+        out.write_all(&reply)?;
     }
     Ok(())
 }

@@ -95,7 +95,7 @@ pub(crate) fn group_of(info: &gio::FileInfo, g: GroupBy) -> (u8, String) {
         GroupBy::None => (0, String::new()),
         // folders lead; the other types run alphabetically
         GroupBy::Type if is_dirlike(info) => (0, "Folder".into()),
-        GroupBy::Type => (1, type_label(info)),
+        GroupBy::Type => (1, keys(info).kind(info).to_string()),
         GroupBy::Date => {
             let b = date_bucket(mtime(info), midnight());
             (b, DATES[b as usize].into())
@@ -117,8 +117,14 @@ impl Browser {
             self.list.set_header_factory(None::<&gtk::ListItemFactory>);
             return;
         }
-        self.sorted
-            .set_section_sorter(Some(&gtk::CustomSorter::new(move |a, b| cmp(group_of(info_of(a), g), group_of(info_of(b), g)))));
+        // by type: compare the cached labels in place (group_of would copy both for each comparison)
+        fn by_type(i: &gio::FileInfo) -> (u8, &str) {
+            if is_dirlike(i) { (0, "") } else { (1, keys(i).kind(i)) }
+        }
+        self.sorted.set_section_sorter(Some(&gtk::CustomSorter::new(move |a, b| match g {
+            GroupBy::Type => cmp(by_type(info_of(a)), by_type(info_of(b))),
+            _ => cmp(group_of(info_of(a), g).0, group_of(info_of(b), g).0),
+        })));
         let f = gtk::SignalListItemFactory::new();
         f.connect_setup(|_, h| {
             let l = gtk::Label::builder().xalign(0.0).css_classes(["heading", "group-heading"]).build();

@@ -207,6 +207,19 @@ pub fn screenshot(w: &impl IsA<gtk::Widget>, path: &str) {
     }
 }
 
+/// KESTREL_TIMING=1: print how long folder loads and `--action`s take, for performance work.
+///   KESTREL_TIMING=1 kestrel BIG_FOLDER --action select-all --action group::type
+pub fn timing_on() -> bool {
+    thread_local!(static ON: bool = std::env::var_os("KESTREL_TIMING").is_some());
+    ON.with(|on| *on)
+}
+
+pub fn timing(what: &str, since: std::time::Instant) {
+    if timing_on() {
+        eprintln!("timing: {:8.1} ms  {what}", since.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 fn main() -> glib::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--quick") {
         return quick::main();
@@ -291,13 +304,16 @@ fn main() -> glib::ExitCode {
                 move || {
                     for a in &actions {
                         let (name, target) = a.split_once("::").map_or((a.as_str(), None), |(n, t)| (n, Some(t.to_variant())));
+                        let t = std::time::Instant::now();
                         if let Err(e) = WidgetExt::activate_action(&wc.window, &format!("win.{name}"), target.as_ref()) {
                             eprintln!("action {name}: {e}");
                         }
+                        timing(&format!("action {a}"), t);
                     }
                 }
             };
-            match wc.current().filter(|_| !args2.select.is_empty()) {
+            // (when timing, wait for the folder too: an action on a half-listed folder measures nothing)
+            match wc.current().filter(|_| !args2.select.is_empty() || timing_on()) {
                 // a slow folder (USB disk, network) may still be listing: select once it's loaded
                 Some(b) => b.select_when_loaded(args2.select.clone(), run),
                 None => run(),

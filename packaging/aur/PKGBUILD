@@ -4,7 +4,7 @@
 # Named kestrel-file-manager-bin since 0.9.42: the AUR already has a kestrel and a kestrel-bin (a
 # file-encryption tool, a different project), and an AUR helper "updated" this package to that one.
 pkgname=kestrel-file-manager-bin
-pkgver=0.9.42
+pkgver=0.9.43
 pkgrel=1
 pkgdesc="File manager with instant whole-disk search (Everything + Files for Linux)"
 arch=('x86_64')
@@ -30,7 +30,7 @@ install=kestrel-file-manager-bin.install
 # prebuilt, already stripped release binaries
 options=('!debug' '!strip')
 source=("https://github.com/Stolly345/kestrel/releases/download/v${pkgver}/kestrel_${pkgver}-1_amd64.deb")
-sha256sums=('3c8f5a74b4f7d50a211c77a0400db5e2b64181ef5b8e6ba4d803e8b29fd26955')
+sha256sums=('dd763a9c6c9da4dca8529925b6d6776ccf74079bbced1a160efe00fe05a91d88')
 
 package() {
     bsdtar -xf data.tar.* -C "$pkgdir"

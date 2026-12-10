@@ -7,6 +7,12 @@
 //! the protocol (GNOME, X11) the window stays solid: see-through without blur is unreadable.
 //!
 //! The see-through part is CSS (`style-glass.css`, rules under `window.glass`).
+//!
+//! By default Kestrel follows the desktop (`glass_mode` "system"). On COSMIC that is Settings ›
+//! Appearance › Frosted Glass: its "windows" switch turns Kestrel's glass on, its strength sets how
+//! see-through the window is, and "maximized apps" decides whether a maximised window keeps it —
+//! so Kestrel looks like COSMIC's own apps (Terminal, Files). Other desktops have no such setting
+//! and "system" means solid there; "on" asks for glass wherever the desktop can blur.
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -116,6 +122,140 @@ fn rounded(x: i32, y: i32, w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> 
     rects
 }
 
+/// COSMIC's Frosted Glass settings, as its theme files say now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct System {
+    /// "Windows" is on: apps are meant to be glass
+    windows: bool,
+    /// and they stay glass when maximised
+    maximized: bool,
+    /// how much of the window's colour stays (0..1), from the strength chosen
+    alpha: Option<f64>,
+}
+
+/// The folder COSMIC keeps the current theme in (dark or light, as COSMIC itself is set).
+fn cosmic_theme_dir() -> std::path::PathBuf {
+    let cfg = glib::user_config_dir().join("cosmic");
+    let dark = std::fs::read_to_string(cfg.join("com.system76.CosmicTheme.Mode/v1/is_dark")).map_or(true, |s| s.trim() != "false");
+    cfg.join(if dark { "com.system76.CosmicTheme.Dark/v2" } else { "com.system76.CosmicTheme.Light/v2" })
+}
+
+/// "ExtremelyLow2" -> "extremely_low_2", the key of that strength in the theme's alpha_map.
+fn level_key(level: &str) -> String {
+    let mut key = String::new();
+    for c in level.trim().chars() {
+        if (c.is_ascii_uppercase() || c.is_ascii_digit()) && !key.is_empty() {
+            key.push('_');
+        }
+        key.push(c.to_ascii_lowercase());
+    }
+    key
+}
+
+/// The number after `key:` in a RON map such as `( low: 0.46, low_2: 0.44, )`.
+fn map_value(map: &str, key: &str) -> Option<f64> {
+    map.split([',', '(', ')']).find_map(|entry| {
+        let (k, v) = entry.split_once(':')?;
+        (k.trim() == key).then(|| v.trim().parse().ok()).flatten()
+    })
+}
+
+fn parse_system(windows: &str, maximized: &str, level: &str, alpha_map: &str) -> System {
+    System {
+        windows: windows.trim() == "true",
+        maximized: maximized.trim() == "true",
+        alpha: map_value(alpha_map, &level_key(level)).filter(|a| (0.05..=1.0).contains(a)),
+    }
+}
+
+/// What the desktop asks of its apps; None where the desktop has no frosted-glass setting.
+fn system() -> Option<System> {
+    if !cosmic() {
+        return None;
+    }
+    let dir = cosmic_theme_dir();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    Some(parse_system(&read("frosted_windows"), &read("frosted_maximized_apps"), &read("frosted"), &read("alpha_map")))
+}
+
+/// Is "Follow System" a real choice here (for Preferences)?
+pub fn has_system_setting() -> bool {
+    cosmic()
+}
+
+/// Should this window be glass now, and how see-through?
+fn wanted(window: &adw::ApplicationWindow) -> (bool, Option<f64>) {
+    let s = crate::prefs::get();
+    let sys = system();
+    let alpha = sys.and_then(|s| s.alpha);
+    let on = match s.glass_mode.as_str() {
+        "on" => true,
+        "off" => false,
+        // `glass` is 0.9.42's on/off switch: someone who turned it on keeps their glass
+        _ => s.glass || sys.is_some_and(|sys| sys.windows && (sys.maximized || !(window.is_maximized() || window.is_fullscreen()))),
+    };
+    (on && supported(), alpha)
+}
+
+thread_local! {
+    /// The tint strength from the desktop, as CSS variables on `window.glass` (style-glass.css
+    /// falls back to its own numbers without them).
+    static TINT: RefCell<Option<(gtk::CssProvider, Option<f64>)>> = const { RefCell::new(None) };
+    static WATCH: RefCell<Vec<gtk::gio::FileMonitor>> = const { RefCell::new(Vec::new()) };
+}
+
+fn set_tint(alpha: Option<f64>) {
+    let Some(display) = gdk::Display::default() else { return };
+    TINT.with(|t| {
+        let mut t = t.borrow_mut();
+        let (provider, was) = t.get_or_insert_with(|| {
+            let p = gtk::CssProvider::new();
+            gtk::style_context_add_provider_for_display(&display, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 4);
+            (p, Some(-1.0))
+        });
+        if *was == alpha {
+            return;
+        }
+        *was = alpha;
+        provider.load_from_string(&match alpha {
+            // the file list stays a little denser than the chrome, so names keep their contrast
+            Some(a) => format!(
+                "window.glass {{ --glass-tint: {:.0}%; --glass-pane: {:.0}%; }}",
+                a * 100.0,
+                (a + 0.08).min(1.0) * 100.0
+            ),
+            None => String::new(),
+        });
+    });
+}
+
+/// Follow the desktop's setting as it changes: COSMIC rewrites its theme files when a switch in
+/// Settings is flipped, or dark mode comes on.
+fn watch_system() {
+    if !cosmic() || WATCH.with(|w| !w.borrow().is_empty()) {
+        return;
+    }
+    let cfg = glib::user_config_dir().join("cosmic");
+    for dir in ["com.system76.CosmicTheme.Dark/v2", "com.system76.CosmicTheme.Light/v2", "com.system76.CosmicTheme.Mode/v1"] {
+        let Ok(m) = gtk::gio::File::for_path(cfg.join(dir)).monitor_directory(gtk::gio::FileMonitorFlags::NONE, gtk::gio::Cancellable::NONE) else {
+            continue;
+        };
+        let pending = std::rc::Rc::new(std::cell::Cell::new(false));
+        m.connect_changed(move |_, _, _, _| {
+            // a theme change rewrites dozens of files: answer once
+            if pending.replace(true) {
+                return;
+            }
+            let pending = pending.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+                pending.set(false);
+                apply();
+            });
+        });
+        WATCH.with(|w| w.borrow_mut().push(m));
+    }
+}
+
 fn cosmic() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("cosmic")))
 }
@@ -123,7 +263,8 @@ fn cosmic() -> bool {
 /// Give the window its blur (or take it away), to match the preference and the window's shape now.
 fn update(g: &Glazed) {
     let Some(window) = g.window.upgrade() else { return };
-    let on = crate::prefs::get().glass && supported();
+    let (on, alpha) = wanted(&window);
+    set_tint(alpha);
     if on {
         window.add_css_class("glass");
     } else {
@@ -166,6 +307,7 @@ fn update(g: &Glazed) {
 
 /// Make a window follow the Frosted glass preference, for as long as it lives.
 pub fn attach(window: &adw::ApplicationWindow) {
+    watch_system();
     let g = std::rc::Rc::new(Glazed {
         window: window.downgrade(),
         effect: RefCell::new(None),
@@ -193,6 +335,8 @@ pub fn attach(window: &adw::ApplicationWindow) {
     });
     let g2 = g.clone();
     window.connect_maximized_notify(move |_| update(&g2));
+    let g2 = g.clone();
+    window.connect_fullscreened_notify(move |_| update(&g2));
     update(&g);
 }
 
@@ -207,6 +351,21 @@ pub fn apply() {
 #[cfg(test)]
 mod tests {
     use super::rounded;
+
+    #[test]
+    fn cosmic_frosted_settings() {
+        let map = "(\n    extremely_low: 0.55714285,\n    extremely_low_2: 0.53406286,\n    medium: 0.41868287,\n    medium_2: 0.39560288,\n)";
+        assert_eq!(super::level_key("ExtremelyLow2\n"), "extremely_low_2");
+        assert_eq!(super::level_key("Medium"), "medium");
+        let s = super::parse_system("true\n", "false", "ExtremelyLow2", map);
+        assert!(s.windows && !s.maximized);
+        assert_eq!(s.alpha, Some(0.53406286));
+        assert_eq!(super::parse_system("true", "true", "Medium", map).alpha, Some(0.41868287));
+        // files missing or a strength the map doesn't have: off, and Kestrel's own tint
+        let none = super::parse_system("", "", "", "");
+        assert!(!none.windows && none.alpha.is_none());
+        assert_eq!(super::parse_system("true", "true", "Unheard", map).alpha, None);
+    }
 
     #[test]
     fn rounded_region_covers_the_window_and_trims_its_corners() {

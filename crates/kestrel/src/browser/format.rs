@@ -94,6 +94,40 @@ pub(crate) fn cmp<T: Ord>(a: T, b: T) -> gtk::Ordering {
     a.cmp(&b).into()
 }
 
+/// What sorting compares, worked out once per entry and kept on its FileInfo. Sorting 100,000
+/// names makes about 1.7 million comparisons; lowercasing both names (or looking up both types'
+/// descriptions) afresh for each one was most of a sort's time.
+pub(crate) struct Keys {
+    /// the name as the Name column orders it
+    pub name: Box<str>,
+    kind: std::cell::OnceCell<String>,
+}
+
+impl Keys {
+    /// The Type column's text (it follows Preferences › Type style; changing that re-lists folders).
+    pub fn kind(&self, info: &gio::FileInfo) -> &str {
+        self.kind.get_or_init(|| type_label(info))
+    }
+}
+
+pub(crate) fn keys(info: &gio::FileInfo) -> &Keys {
+    const KEY: &str = "kestrel-sort-keys";
+    // SAFETY: the data is only ever set here, as a Keys, and lives as long as the FileInfo it's
+    // on; it's never replaced, so the reference can't dangle while `info` is borrowed
+    unsafe {
+        if info.data::<Keys>(KEY).is_none() {
+            info.set_data(
+                KEY,
+                Keys {
+                    name: info.display_name().to_lowercase().into_boxed_str(),
+                    kind: std::cell::OnceCell::new(),
+                },
+            );
+        }
+        info.data::<Keys>(KEY).unwrap().as_ref()
+    }
+}
+
 pub(crate) fn mtime(i: &gio::FileInfo) -> i64 {
     i.modification_date_time().map_or(0, |d| d.to_unix())
 }

@@ -3,11 +3,12 @@
  * preview pane) becomes one sheet of tinted glass; the file list sits on it as a denser pane, so
  * names keep their contrast over any wallpaper. Popovers, dialogs and menus stay solid. */
 window.glass {
-  --window-bg-color: color-mix(in srgb, var(--color-paper-2) 58%, transparent);
+  /* --glass-tint / --glass-pane: the desktop's own strength where it has one (glass.rs set_tint) */
+  --window-bg-color: color-mix(in srgb, var(--color-paper-2) var(--glass-tint, 58%), transparent);
   --headerbar-bg-color: transparent; --headerbar-backdrop-color: transparent;
   --sidebar-bg-color: transparent; --sidebar-backdrop-color: transparent;
   --secondary-sidebar-bg-color: transparent; --secondary-sidebar-backdrop-color: transparent;
-  --view-bg-color: color-mix(in srgb, var(--color-paper) 62%, transparent);
+  --view-bg-color: color-mix(in srgb, var(--color-paper) var(--glass-pane, 62%), transparent);
   /* hairlines read as light on glass, not as a drawn grid */
   --color-rule: color-mix(in srgb, var(--color-ink) 12%, transparent);
   --color-rule-2: color-mix(in srgb, var(--color-ink) 20%, transparent);

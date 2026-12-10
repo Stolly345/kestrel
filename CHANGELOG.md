@@ -549,3 +549,25 @@ What carries forward unchanged: the index engine, the query language, the daemon
   `scripts/smoke-fs.sh` no longer leaves its loop devices attached on the host (they showed up under Devices).
   CI gains two jobs: build the .deb and .rpm, then install the .rpm on Fedora and openSUSE and run smoke-fs.sh;
   they have not run on GitHub yet.
+- **v0.9.43 (2026-12-09): frosted glass follows the desktop** (Alex: on Pop!_OS Kestrel should be glass like
+  COSMIC's Terminal without being told). The switch became a choice, *Follow System* (the default) / *On* /
+  *Off*. On COSMIC, Follow System reads Settings › Appearance › Frosted Glass from the theme files
+  (`~/.config/cosmic/com.system76.CosmicTheme.{Dark,Light}/v2`: `frosted_windows`, `frosted_maximized_apps`,
+  and the strength `frosted` looked up in `alpha_map`), so Kestrel is glass when COSMIC's windows are, as
+  see-through as they are, solid when maximised if COSMIC says so, and changes as the switches are flipped
+  (a file monitor on those folders). Other desktops have no such setting: Follow System is solid there, On asks
+  for glass (KDE Plasma). A 0.9.42 switch left on counts as On.
+  Checked on Pop!_OS 26.04 / COSMIC (dark, frosted windows on, strength ExtremelyLow2): a fresh profile opens as
+  glass. Not checked: light mode, flipping COSMIC's switches while Kestrel is open, KDE.
+  **Large replies from the index service 15× faster.** The service wrote its JSON reply straight onto the
+  socket, one system call per token. It now sends each reply in one write: `ks a` on a 326,000-entry index,
+  176,518 rows, went from 3.2 s to 0.21 s (`*.rs`, 40,725 rows: 593 ms to 50 ms; a 200-row page: 14 ms to
+  12 ms). The search itself was never the slow part (a count over 1.16 million entries takes about 80 ms).
+  **Big folders** (measured on 100,000 files with the new `KESTREL_TIMING=1`, which prints how long a folder
+  load and each `--action` take). Sorting compared names by lowercasing both afresh, about 1.7 million times
+  per sort; each entry's sort keys (name, Type text) are now worked out once and kept on its FileInfo
+  (`format::keys`). Every selection change copied the whole selection three times (status bar, command
+  buttons, a set of paths); the status bar and buttons now look at the first few thousand, and the set is only
+  kept for selections up to 2,000. Select All: 466 ms to 114 ms. Re-sort by name: 145 ms to 18 ms. Listing and
+  sorting the folder: 2.19 s to 1.87 s (the rest is GIO reading 100,000 entries with their types). Not faster:
+  switching Group By on or off (about 150-180 ms, mostly rebuilding the rows).

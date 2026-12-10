@@ -278,6 +278,8 @@ pub struct Browser {
     /// The shown folder's filesystem id, asked once per folder: a drag hovering over the view
     /// shows "move" or "copy" without touching the disk.
     dir_fs: RefCell<Option<glib::GString>>,
+    /// When the folder being listed was asked for (KESTREL_TIMING).
+    load_started: Cell<Option<std::time::Instant>>,
     /// Columns view, select mode: the ticked entries (they replace its one-row selection).
     miller_marks: RefCell<Vec<gio::FileInfo>>,
     /// Select mode: the row ticked last, so Shift+click ticks everything from there to here.
@@ -422,7 +424,7 @@ impl Browser {
         let name_col = col(
             "Name",
             name_f,
-            gtk::CustomSorter::new(|a, b| cmp(info_of(a).display_name().to_lowercase(), info_of(b).display_name().to_lowercase())),
+            gtk::CustomSorter::new(|a, b| cmp(&*keys(info_of(a)).name, &*keys(info_of(b)).name)),
             0,
         );
         let dir_col = col(
@@ -462,7 +464,7 @@ impl Browser {
         let type_col = col(
             "Type",
             label_factory(&me, 0.0, type_label),
-            gtk::CustomSorter::new(|a, b| cmp(type_label(info_of(a)), type_label(info_of(b)))),
+            gtk::CustomSorter::new(|a, b| cmp(keys(info_of(a)).kind(info_of(a)), keys(info_of(b)).kind(info_of(b)))),
             // fits "Microsoft PowerPoint Presentation" (the Full style)
             220,
         );
@@ -691,6 +693,7 @@ impl Browser {
             sorted,
             dirs_first,
             dir_fs: RefCell::default(),
+            load_started: Cell::new(None),
             miller_marks: RefCell::default(),
             last_check: Cell::new(None),
             search,
@@ -777,7 +780,10 @@ impl Browser {
             let sn = selected.clone();
             sel.connect_selection_changed(move |sel, _, _| {
                 let bs = sel.selection();
-                *sn.borrow_mut() = (0..bs.size() as u32)
+                // ponytail: past REMEMBER selected, a file that changes drops out of the selection;
+                // walking a Select All of 100,000 on every change cost more than that is worth
+                const REMEMBER: u64 = 2_000;
+                *sn.borrow_mut() = (0..if bs.size() > REMEMBER { 0 } else { bs.size() as u32 })
                     .filter_map(|i| sel.item(bs.nth(i)).and_downcast::<gio::FileInfo>())
                     .filter_map(|i| info_file(&i).and_then(|f| f.path()))
                     .collect();
@@ -1094,6 +1100,20 @@ impl Browser {
         !self.is_searching() && !self.fwd.borrow().is_empty()
     }
 
+    /// The first `n` selected entries, for things that only need a look at the selection (the
+    /// status bar, which buttons apply): Select All on a huge folder mustn't copy the lot each time.
+    pub fn selected_infos_first(&self, n: usize) -> Vec<gio::FileInfo> {
+        if self.mode.get() == Mode::Columns && !self.is_searching() {
+            let mut v = self.selected_infos();
+            v.truncate(n);
+            return v;
+        }
+        let sel = self.sel();
+        let bs = sel.selection();
+        let Some((mut it, first)) = gtk::BitsetIter::init_first(&bs) else { return vec![] };
+        std::iter::once(first).chain(std::iter::from_fn(move || it.next())).take(n).filter_map(|i| sel.item(i).and_downcast()).collect()
+    }
+
     pub fn selected_infos(&self) -> Vec<gio::FileInfo> {
         if self.mode.get() == Mode::Columns && !self.is_searching() {
             let marks = self.miller_marks.borrow();
@@ -1104,9 +1124,9 @@ impl Browser {
         }
         let sel = self.sel();
         let bs = sel.selection();
-        (0..bs.size() as u32)
-            .filter_map(|i| sel.item(bs.nth(i)).and_downcast::<gio::FileInfo>())
-            .collect()
+        // walk the set in order: Bitset::nth(i) searches from the start each time
+        let Some((mut it, first)) = gtk::BitsetIter::init_first(&bs) else { return vec![] };
+        std::iter::once(first).chain(std::iter::from_fn(move || it.next())).filter_map(|i| sel.item(i).and_downcast()).collect()
     }
 
     /// Select entries by display name (headless testing, `--select`).
@@ -1379,6 +1399,7 @@ impl Browser {
     }
 
     fn set_dir(&self, f: &gio::File) {
+        self.load_started.set(Some(std::time::Instant::now()));
         self.refresh_git(f);
         *self.dir_fs.borrow_mut() = None;
         self.last_check.set(None);
@@ -1447,6 +1468,9 @@ impl Browser {
     /// Folder view, or an empty/error page once loading has finished.
     fn show_folder_state(&self) {
         if !self.dirlist.is_loading() && !self.is_searching() {
+            if let Some(t) = self.load_started.take() {
+                crate::timing(&format!("folder listed and sorted, {} items", self.dir_sel.n_items()), t);
+            }
             self.apply_pending_select();
         }
         if let Some(e) = self.dirlist.error() {
@@ -1705,8 +1729,8 @@ impl Browser {
         let sel = if columns { self.miller_marks.borrow().len() as u64 } else { self.sel().selection().size() };
         if sel > 0 {
             // ponytail: sums only the first 10k selected; Ctrl+A on a million search hits stays instant
-            let infos = self.selected_infos();
-            let counted = infos.len().min(10_000);
+            let infos = self.selected_infos_first(10_000);
+            let counted = infos.len();
             let folders = infos.iter().take(counted).filter(|i| is_dirlike(i)).count();
             let bytes: u64 = infos.iter().take(counted).filter(|i| !is_dirlike(i)).map(|i| i.size() as u64).sum();
             s += &format!(", {}", selection_summary(sel, counted as u64, folders as u64, &glib::format_size(bytes)));

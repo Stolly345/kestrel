@@ -4,7 +4,7 @@
 |---|---|
 | Owner | Alex Stoll |
 | Status | Draft v2 — 2026-12-09. Sections 3, 5, 9, 10 and 12 rewritten around a definition of 1.0; the version-by-version history moved to `CHANGELOG.md`. The 1.0 definition (section 9) is a proposal for Alex to confirm. |
-| Current version | 0.9.42 |
+| Current version | 0.9.43 |
 | Platform | Linux on Wayland. Tested in CI on Ubuntu 26.04 (GNOME); developed on Pop!_OS 26.04 (COSMIC). Packages for Debian 13+, Fedora 41+, openSUSE Tumbleweed and Arch (AUR). ext4 and btrfs watched live; NTFS and other FUSE disks re-listed on a timer. |
 | Stack | Rust, GTK4 + libadwaita, root index daemon (fanotify), `.deb` + `.rpm` + AUR |
 | Companion files | `CHANGELOG.md` (what changed and what was checked, per version), `PLAN.md` (engineering notes), `README.md` (for users) |
@@ -217,7 +217,7 @@ AND, OR (`|`), NOT (`!`), quotes, wildcards, `regex:`, `case:`, `path:`, `file:`
 | F19 | New Folder with Selection; Copy To… / Move To… on the right-click menu | P1 (done 0.9.42) |
 | F20 | Drag and drop everywhere a folder shows: trail, tabs, Columns view; spring-loaded folders; a drag badge with the count; move/copy shown at the pointer | P1 (built 0.9.42, needs a manual drag check) |
 | F21 | Bookmarks: reorder by dragging, add by dropping a folder on the heading | P1 (built 0.9.42, needs a manual drag check) |
-| F22 | Frosted glass where the desktop blurs behind windows (ext-background-effect-v1) | P2 (done 0.9.42 on COSMIC) |
+| F22 | Frosted glass where the desktop blurs behind windows (ext-background-effect-v1); follows COSMIC's Frosted Glass setting by default | P2 (done 0.9.43 on COSMIC) |
 
 ### 7.5 CLI
 - `ks` mirrors Everything's `es.exe`. It exists; P1 is to add `--scope DIR` and `--count`.
@@ -258,8 +258,7 @@ machines people actually install it on, and the checks run without anyone rememb
 | 7 | The permission promise (G4) holds under a multi-user test that runs in CI | Extend the root-run test in `smoke-live.sh` to a second user, run in the privileged job | Exists as a manual root run |
 | 8 | Two weeks of Alex using it as the default file manager without going back | Alex | Not started on Pop!_OS |
 
-After 1.0: anything in section 7 marked P2, nested btrfs subvolumes without their own mount, a
-"follow the system" setting for frosted glass.
+After 1.0: anything in section 7 marked P2, nested btrfs subvolumes without their own mount.
 
 ---
 
@@ -284,6 +283,7 @@ After 1.0: anything in section 7 marked P2, nested btrfs subvolumes without thei
 - 2026-12-09 (Alex): **Move To… and Copy To… go on the right-click menu** as well as the palette (reverses the
   2026-10-27 line above), with New Folder with Selection beside them.
 - 2026-12-09 (Alex): **Frosted glass** follows COSMIC's and KDE's blur, as a switch that is off by default.
+- 2026-12-09 (Alex, later the same day): on Pop!_OS Kestrel **follows COSMIC's Frosted Glass setting** by default, like the Terminal; the switch is now Follow System / On / Off.
 - 2026-12-09: the Arch package is **kestrel-file-manager-bin** (issue #9: `kestrel-bin` belongs to another project).
 
 ## 11a. Status log

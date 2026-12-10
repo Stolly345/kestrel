@@ -798,7 +798,8 @@ impl Win {
     /// Grey out menu items that don't apply to the current selection/location.
     fn update_actions(&self) {
         let b = self.current();
-        let infos = b.as_ref().map(|b| b.selected_infos()).unwrap_or_default();
+        // a look at the first few thousand is enough to know which commands apply
+        let infos = b.as_ref().map(|b| b.selected_infos_first(2_000)).unwrap_or_default();
         let any = !infos.is_empty();
         let folder = infos.iter().any(|i| i.file_type() == gio::FileType::Directory);
         let archive = infos.iter().any(|i| {
@@ -955,7 +956,7 @@ impl Win {
     /// Folder actions apply to: a single selected folder, else the current folder.
     fn target_dir(&self) -> Option<gio::File> {
         let b = self.current()?;
-        let infos = b.selected_infos();
+        let infos = b.selected_infos_first(2);
         match infos.as_slice() {
             [i] if i.file_type() == gio::FileType::Directory => crate::browser::info_file(i),
             _ => b.dir(),

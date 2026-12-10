@@ -21,10 +21,7 @@ impl Browser {
         let sorter = gtk::CustomSorter::new(|a, b| {
             let (a, b) = (info_of(a), info_of(b));
             let ff = layout().1;
-            cmp(
-                (ff && !is_dirlike(a), a.display_name().to_lowercase()),
-                (ff && !is_dirlike(b), b.display_name().to_lowercase()),
-            )
+            cmp((ff && !is_dirlike(a), &*keys(a).name), (ff && !is_dirlike(b), &*keys(b).name))
         });
         let sorted = gtk::SortListModel::new(Some(filt), Some(sorter));
         let sel = gtk::SingleSelection::builder().model(&sorted).autoselect(false).can_unselect(true).build();

@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel"
-version = "0.9.42"
+version = "0.9.43"
 dependencies = [
  "gdk4-wayland",
  "git2",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-index"
-version = "0.9.42"
+version = "0.9.43"
 dependencies = [
  "chrono",
  "libc",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-indexd"
-version = "0.9.42"
+version = "0.9.43"
 dependencies = [
  "kestrel-index",
  "libc",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "ks"
-version = "0.9.42"
+version = "0.9.43"
 dependencies = [
  "chrono",
  "kestrel-index",
